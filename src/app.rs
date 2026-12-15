@@ -1973,32 +1973,44 @@ impl Manager {
                         } else {
                             snapshot.status.clone()
                         };
-                        ui.label(RichText::new(status).size(14.0).color(
-                            if snapshot.success == Some(false) {
-                                theme::DANGER
-                            } else {
-                                theme::TEXT_2
-                            },
-                        ));
-                        ui.add(
-                            egui::ProgressBar::new(fraction)
-                                .fill(color)
-                                .animate(snapshot.running)
-                                .desired_height(18.0)
-                                .show_percentage(),
-                        );
+                        let percent = if snapshot.total > 0 {
+                            format!("{:.0}%", fraction * 100.0)
+                        } else if snapshot.success == Some(true) {
+                            "100%".to_owned()
+                        } else {
+                            String::new()
+                        };
+                        let text_color = if snapshot.success == Some(false) {
+                            theme::DANGER
+                        } else if snapshot.success == Some(true) {
+                            theme::OK
+                        } else {
+                            theme::TEXT_2
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(status).size(14.0).color(text_color));
+                            if !percent.is_empty() {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(percent)
+                                                .family(theme::medium())
+                                                .size(13.0)
+                                                .color(color),
+                                        );
+                                    },
+                                );
+                            }
+                        });
+                        ui::progress(ui, fraction, color);
                     } else {
                         ui.label(
                             RichText::new("No update has been started in this session.")
                                 .size(14.0)
                                 .color(theme::TEXT_3),
                         );
-                        ui.add(
-                            egui::ProgressBar::new(0.0)
-                                .fill(theme::ACCENT)
-                                .desired_height(18.0)
-                                .show_percentage(),
-                        );
+                        ui::progress(ui, 0.0, theme::ACCENT);
                     }
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {

@@ -491,6 +491,32 @@ pub fn empty_state(ui: &mut Ui, code: &str, title: &str, message: &str) {
     });
 }
 
+/// A clean rounded progress track. Unlike egui's default bar it does not paint
+/// a minimum-width blob at zero progress and keeps percentage text out of the
+/// fill so it never overlaps the fill at low percentages.
+pub fn progress(ui: &mut Ui, fraction: f32, color: Color32) -> Response {
+    let width = ui.available_width();
+    let height = 18.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let radius = CornerRadius::same(9);
+        ui.painter().rect_filled(rect, radius, theme::SURFACE_2);
+        let fraction = fraction.clamp(0.0, 1.0);
+        if fraction > 0.0 {
+            let filled = (rect.width() * fraction).max(2.0);
+            let fill_rect = Rect::from_min_size(rect.min, Vec2::new(filled, rect.height()));
+            ui.painter().rect_filled(fill_rect, radius, color);
+        }
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, theme::LINE),
+            StrokeKind::Inside,
+        );
+    }
+    response
+}
+
 pub fn game_card(ui: &mut Ui, card: GameCard<'_>) -> Response {
     let width = card.width;
     let height = game_card_height(width);
