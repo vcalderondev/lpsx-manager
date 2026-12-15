@@ -46,7 +46,8 @@ Choose individual fields or **Select all** before copying them into the editor.
   installs their files under `scene/` (or `<stem>-scene/`) with the MIDI rendered
   into `music.wav`. CD audio tracks of `.cue`/`.bin` disc images are written as
   22.05 kHz stereo `music.wav`. Existing `music.ogg` and `music.wav` files are
-  never replaced.
+  never replaced by those sources. **Use my file…** imports an Ogg or WAV of the
+  user's own for any game and removes the other music format.
 - **Reload** reads the selected library again. Use **Close** before removing it.
 - **Updates** looks up the latest console release and verifies its manifest when
   a checksum is available. **Install or update on this USB stick** downloads the
@@ -54,7 +55,7 @@ Choose individual fields or **Select all** before copying them into the editor.
   configuration files.
 
 The Rust build is a development preview. Cores, configuration, playlists and
-apps from other frontends, XA and sequenced music, importing own audio files,
+apps from other frontends, XA and sequenced music, other own-audio formats,
 and the remaining workflows tracked by the workspace parity matrix are pending.
 
 ## Public builds

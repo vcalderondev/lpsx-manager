@@ -8,6 +8,8 @@ use crate::{
     synth,
 };
 use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +196,35 @@ pub fn install_disc(
     Ok(vec![wav])
 }
 
+/// Import a user's own Ogg or WAV file as the game's music. The other format is removed
+/// so LPSX plays the selected file, as in the browser manager.
+pub fn import_own(library: &Library, game: &Game, source: &Path) -> Result<Vec<PathBuf>, String> {
+    let (wav, ogg, _) = music_paths(game);
+    let extension = source
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let (target, other) = match extension.as_str() {
+        "ogg" => (ogg, wav),
+        "wav" => (wav, ogg),
+        _ => return Err("Choose an Ogg or WAV audio file.".into()),
+    };
+    let mut file = File::open(source).map_err(|error| error.to_string())?;
+    let mut header = [0_u8; 12];
+    file.read_exact(&mut header)
+        .map_err(|error| error.to_string())?;
+    if extension == "ogg" && &header[..4] != b"OggS" {
+        return Err("The selected file is not an Ogg file.".into());
+    }
+    if extension == "wav" && (&header[..4] != b"RIFF" || &header[8..12] != b"WAVE") {
+        return Err("The selected file is not a WAV file.".into());
+    }
+    library.copy_verified(&target, source)?;
+    library.remove(&other, false)?;
+    Ok(vec![target])
+}
+
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -302,5 +333,29 @@ mod tests {
         assert_eq!(wav, PathBuf::from("games/psx/1/music.wav"));
         assert_eq!(ogg, PathBuf::from("games/psx/1/music.ogg"));
         assert_eq!(scenes, PathBuf::from("games/psx/1/scene"));
+    }
+
+    #[test]
+    fn imports_own_ogg_and_wav_and_removes_the_other_format() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("stick");
+        std::fs::create_dir_all(root.join("lpsx")).unwrap();
+        std::fs::write(root.join("lpsx/VERSION"), b"LPSX v0.34.0\n").unwrap();
+        let library = Library::open(&root).unwrap();
+        let game = game();
+        std::fs::create_dir_all(root.join("games/psx/1")).unwrap();
+        std::fs::write(root.join("games/psx/1/music.wav"), b"old").unwrap();
+
+        let source = tmp.path().join("mine.ogg");
+        std::fs::write(&source, b"OggS000000000000").unwrap();
+        import_own(&library, &game, &source).unwrap();
+        assert!(root.join("games/psx/1/music.ogg").is_file());
+        assert!(!root.join("games/psx/1/music.wav").exists());
+
+        let source = tmp.path().join("mine.wav");
+        std::fs::write(&source, b"RIFF0000WAVE0000").unwrap();
+        import_own(&library, &game, &source).unwrap();
+        assert!(root.join("games/psx/1/music.wav").is_file());
+        assert!(!root.join("games/psx/1/music.ogg").exists());
     }
 }

@@ -1289,6 +1289,21 @@ impl Manager {
         });
     }
 
+    fn import_music(&mut self, ctx: &Context, game: Game, source: PathBuf) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let root = library.root.clone();
+        self.start(ctx, "Copying your music…", move || {
+            let written = music::import_own(&library, &game, &source)?;
+            Ok(Loaded::Library {
+                library: Library::open(root)?,
+                selected: Some(game.key),
+                notice: format!("Wrote {}.", written[0].display()),
+            })
+        });
+    }
+
     fn music_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         ui.heading("Music");
         ui.label("Find scenes with original music for the games on the stick. Existing music.ogg or music.wav files are never replaced.");
@@ -1308,6 +1323,7 @@ impl Manager {
         ui.separator();
         let mut install_scene = None;
         let mut install_disc = None;
+        let mut import = None;
         egui::ScrollArea::vertical()
             .id_salt("music")
             .show(ui, |ui| {
@@ -1345,10 +1361,26 @@ impl Manager {
                             install_scene = Some((row.key.clone(), scene.clone()));
                         }
                     }
+                    if ui.button("Use my file…").clicked()
+                        && let Some(source) = rfd::FileDialog::new()
+                            .add_filter("Audio", &["ogg", "wav"])
+                            .pick_file()
+                    {
+                        import = Some((row.key.clone(), source));
+                    }
                     ui.separator();
                 }
             });
-        if let Some((key, track)) = install_disc
+        if let Some((key, source)) = import
+            && let Some(library) = self.library.clone()
+        {
+            for system in &library.systems {
+                if let Some(game) = system.games.iter().find(|game| game.key == key) {
+                    self.import_music(ctx, game.clone(), source);
+                    break;
+                }
+            }
+        } else if let Some((key, track)) = install_disc
             && let Some(library) = self.library.clone()
         {
             for system in &library.systems {
