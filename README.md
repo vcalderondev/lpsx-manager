@@ -1,15 +1,97 @@
 # LPSX Manager
 
-Manage the USB library, artwork, and installation of LPSX for PlayStation Classic.
+LPSX Manager manages USB libraries for the PlayStation Classic. The native Rust
+application lives here. The browser administrator and the public API live in
+`lpsx-web` and are available at [lpsx.dev](https://lpsx.dev/).
 
-Download the [latest release](https://github.com/vcalderondev/lpsx-manager/releases/latest).
+## Native Rust development build
 
-- **Windows x64** — run Setup to install for the current user, or extract the portable ZIP
-  and run `LPSXManager.exe`. Microsoft Defender SmartScreen may warn because the files
-  are unsigned.
-- **Linux x64** — extract the portable archive and run `lpsx-manager` from the extracted
-  folder.
+The interface uses egui with eframe, and Rust handles disk operations and
+communication with the public LPSX services. Cargo builds the app independently
+of the web repository. Its visual language follows the website: black surfaces,
+white type, Outfit, a floating sidebar, rounded pill controls and cover cards.
 
-The release includes checksums and corresponding application source under GPL-3.0.
+```sh
+cargo run --locked
+cargo run --locked -- /path/to/stick   # open a stick right away
+cargo test --locked
+```
 
-[Web downloads](https://lpsx.dev/downloads) · [Support](https://vcalderon.dev/)
+Open the root folder of an LPSX USB library. The app reads current and legacy
+system layouts, lists titles by platform, and highlights missing game files.
+Search by title, serial, or publisher. Choose a game to edit its information,
+select local cover art, or search the online catalog for metadata, covers,
+logos and backgrounds.
+Choose individual fields or **Select all** before copying them into the editor.
+
+- **Save to USB** writes the edited information while preserving unrelated INI
+  entries. Cover writes use PNG and the filename expected by the console.
+- **Add game** copies selected disc or ROM files into the right platform folder
+  and writes the matching `Game.ini`. **Add app** imports a homebrew folder and
+  writes `app.ini` with a guessed `Exec=`. **Remove game** deletes the selected
+  game and its files without touching other games.
+- **Set cover**, **Set background**, **Set disc / cartridge** and **Set logo**
+  write each image at the size and format LPSX expects. Project Eris libraries
+  keep `regional.db` in sync when their game information changes.
+- **Library check** finds loose or misplaced disc files, missing `Game.ini` files,
+  mismatched `Discs=` values, missing `.cue` tracks and ROMs in subfolders, then
+  offers a verified repair for each issue it can fix.
+- **Bulk autocomplete** applies only certain matches to games missing information
+  or covers. Existing data is kept, and results that need review are reported.
+- **Backup** copies the stick to a folder on the computer, optionally including
+  game images. Every copied file is verified and the stick is only read.
+- **Migrate** detects Project Eris, BleemSync, AutoBleem and RetroBoot, shows a
+  plan, makes a backup, and copies PlayStation games and ROMs into the LPSX
+  layout without overwriting existing destinations. PlayStation memory cards are
+  converted to `.srm`, RetroArch saves and system files are copied, and other
+  frontends' save states and options that cannot be carried safely are reported.
+  Playlist labels and box art feed the migrated ROMs; foreign cores and AutoBleem
+  apps are listed as skipped rather than copied. Portable RetroArch settings,
+  per-core options and remaps are merged into LPSX's configuration.
+- **Music** reads the lpsx-scenes index, matches scenes by serial or title, and
+  installs their files under `scene/` (or `<stem>-scene/`) with the MIDI rendered
+  into `music.wav`. CD audio tracks of `.cue`/`.bin` disc images are written as
+  22.05 kHz stereo `music.wav`. CD-XA audio inside the disc's data track is found
+  through the ISO file system, demultiplexed and decoded from ADPCM to PCM.
+  Sony SEQ and Square AKAO scores found on the disc are converted to MIDI and
+  rendered with LPSX's synthesizer.
+  Existing `music.ogg` and `music.wav` files are never replaced by those
+  sources. **Use my file…** imports an Ogg, WAV, MP3, M4A/AAC, FLAC, AIFF or Opus of
+  the user's own for any game and removes the other music format.
+- **Reload** reads the selected library again. Use **Close** before removing it.
+- **Updates** looks up the latest console release and verifies its manifest when
+  a checksum is available. **Install or update on this USB stick** downloads the
+  release, verifies every file, and preserves settings, saves, games and edited
+  configuration files.
+
+The Rust build is a development preview. The workflows tracked by the workspace
+parity matrix are implemented; packaging and a public native release remain.
+
+## Public builds
+
+There are no public native builds yet. The previous desktop manager is retired.
+
+## Source layout
+
+- `src/app.rs` contains the native screens and background work.
+- `src/theme.rs` holds the colours, fonts and control styling shared with the web look.
+- `src/library.rs` reads the USB layouts and verifies file writes.
+- `src/ops.rs` adds, removes and edits games and their artwork.
+- `src/images.rs` converts artwork to the formats the console reads.
+- `src/eris.rs` keeps Project Eris' `regional.db` in sync.
+- `src/health.rs` checks a library and applies verified repairs.
+- `src/autofill.rs` matches games and fills empty information and covers.
+- `src/backup.rs` copies and verifies a backup of the stick.
+- `src/migrate.rs` detects other frontends and applies a migration plan.
+- `src/music.rs` matches scenes and installs their files and music.
+- `src/disc_audio.rs` reads CD audio tracks from cue sheets and disc images.
+- `src/audio_decode.rs` decodes the user's own compressed audio files to PCM.
+- `src/xa_audio.rs` finds and decodes CD-XA audio in the data track.
+- `src/seq.rs` turns Sony SEQ and Square AKAO scores into MIDI.
+- `src/synth.rs` renders scene MIDI into the WAV the dashboard plays.
+- `src/update.rs` installs and updates LPSX from published releases.
+- `src/services.rs` retrieves public metadata, covers, and release manifests.
+- `assets/` contains the LPSX mark and Outfit regular, medium, semibold and bold
+  fonts. The font license is kept alongside the fonts.
+
+LPSX Manager is distributed under [GPL-3.0](LICENSE).
