@@ -16,6 +16,8 @@ mod seq;
 mod services;
 mod synth;
 mod theme;
+mod thumbs;
+mod ui;
 mod update;
 mod xa_audio;
 

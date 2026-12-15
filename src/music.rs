@@ -411,6 +411,7 @@ mod tests {
             logo: None,
             dir: "games/psx/1".into(),
             ini: "games/psx/1/Game.ini".into(),
+            has_ini: true,
             description: "games/psx/1/description.txt".into(),
             content: Vec::new(),
             discs: vec!["SLUS-00001".into()],

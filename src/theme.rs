@@ -34,8 +34,9 @@ pub fn bold() -> FontFamily {
 }
 
 pub fn apply(ctx: &Context) {
+    ctx.set_theme(egui::ThemePreference::Dark);
     let mut fonts = FontDefinitions::default();
-    let font_files: [(&str, &[u8]); 4] = [
+    let font_files: [(&str, &[u8]); 6] = [
         ("Outfit", include_bytes!("../assets/Outfit-Regular.ttf")),
         (
             "Outfit-Medium",
@@ -46,6 +47,8 @@ pub fn apply(ctx: &Context) {
             include_bytes!("../assets/Outfit-SemiBold.ttf"),
         ),
         ("Outfit-Bold", include_bytes!("../assets/Outfit-Bold.ttf")),
+        ("fa-solid", include_bytes!("../assets/fa-solid-900.ttf")),
+        ("fa-brands", include_bytes!("../assets/fa-brands-400.ttf")),
     ];
     for (key, bytes) in font_files {
         fonts
@@ -61,6 +64,8 @@ pub fn apply(ctx: &Context) {
         ("medium", "Outfit-Medium"),
         ("semibold", "Outfit-SemiBold"),
         ("bold", "Outfit-Bold"),
+        ("fa-solid", "fa-solid"),
+        ("fa-brands", "fa-brands"),
     ] {
         fonts
             .families

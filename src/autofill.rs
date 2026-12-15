@@ -73,6 +73,31 @@ pub fn certain_match<'a>(results: &'a [SearchResult], game: &Game) -> Option<&'a
     (titles.len() == 1).then(|| same[0])
 }
 
+/// What a game is still missing, matching the browser manager's gap list.
+pub fn gaps(game: &Game) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if game.cover.is_none() {
+        out.push("cover");
+    }
+    if game.has_ini
+        && (game.metadata.year.trim().is_empty()
+            || game.metadata.publisher.trim().is_empty()
+            || game.metadata.description.trim().is_empty())
+    {
+        out.push("info");
+    }
+    if game.logo.is_none() {
+        out.push("logo");
+    }
+    if game.background.is_none() {
+        out.push("background");
+    }
+    if game.missing_content {
+        out.push("disc");
+    }
+    out
+}
+
 /// Copy the empty metadata fields from a result; existing information is never replaced.
 pub fn fill_empty(meta: &mut Metadata, result: &SearchResult) -> Vec<String> {
     let mut filled = Vec::new();
@@ -237,6 +262,7 @@ mod tests {
             logo: None,
             dir: "games/1".into(),
             ini: "games/1/Game.ini".into(),
+            has_ini: true,
             description: "games/1/description.txt".into(),
             content: Vec::new(),
             discs: Vec::new(),
@@ -248,6 +274,16 @@ mod tests {
             native: false,
             layout: Layout::PlayStation,
         }
+    }
+
+    #[test]
+    fn gap_list_reports_art_information_and_content() {
+        let mut game = game("Bloody Roar II");
+        assert_eq!(gaps(&game), vec!["cover", "info", "logo", "background"]);
+        game.cover = Some("cover.png".into());
+        game.has_ini = false;
+        game.missing_content = true;
+        assert_eq!(gaps(&game), vec!["logo", "background", "disc"]);
     }
 
     #[test]

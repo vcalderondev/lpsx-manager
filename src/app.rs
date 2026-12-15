@@ -2,12 +2,11 @@ use crate::{
     autofill, backup, disc_audio, health,
     images::ArtKind,
     library::{Game, Layout, Library, Metadata, System},
-    migrate, music, ops, seq, services, theme, xa_audio,
+    migrate, music, ops, seq, services, theme, thumbs, ui, xa_audio,
 };
-use eframe::egui::{self, Color32, Context, RichText};
+use eframe::egui::{self, Context, RichText};
 use image::{DynamicImage, ImageReader, Limits};
 use std::{
-    collections::HashMap,
     io::{Cursor, Read},
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
@@ -15,50 +14,6 @@ use std::{
 };
 
 const MAX_ART_BYTES: usize = 32 * 1024 * 1024;
-
-fn nav_item(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
-    if ui.is_rect_visible(rect) {
-        let fill = if selected {
-            theme::SURFACE_3
-        } else if response.hovered() {
-            theme::SURFACE_2
-        } else {
-            Color32::TRANSPARENT
-        };
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(10), fill);
-        if selected {
-            ui.painter().rect_stroke(
-                rect,
-                egui::CornerRadius::same(10),
-                egui::Stroke::new(1.0_f32, theme::LINE_STRONG),
-                egui::StrokeKind::Inside,
-            );
-        }
-        ui.painter().text(
-            rect.left_center() + egui::vec2(14.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::FontId::new(15.0, theme::medium()),
-            if selected { theme::TEXT } else { theme::TEXT_2 },
-        );
-    }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn page_intro(ui: &mut egui::Ui, eyebrow: &str, title: &str, description: &str) {
-    ui.label(
-        RichText::new(eyebrow)
-            .family(theme::medium())
-            .size(12.0)
-            .color(theme::TEXT_3),
-    );
-    ui.heading(title);
-    ui.label(RichText::new(description).color(theme::TEXT_2));
-    ui.add_space(8.0);
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -93,6 +48,100 @@ enum Loaded {
     Music(Vec<music::Row>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SortBy {
+    Title,
+    Year,
+    Publisher,
+}
+
+impl SortBy {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Title => "Title",
+            Self::Year => "Year",
+            Self::Publisher => "Publisher",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GapFilter {
+    All,
+    Cover,
+    Info,
+    Disc,
+}
+
+impl GapFilter {
+    fn label(self, apps: bool) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Cover => "No cover",
+            Self::Info => "Missing info",
+            Self::Disc if apps => "Program missing",
+            Self::Disc => "Disc not found",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct GapCounts {
+    all: usize,
+    cover: usize,
+    info: usize,
+    disc: usize,
+}
+
+impl GapCounts {
+    fn count(self, filter: GapFilter) -> usize {
+        match filter {
+            GapFilter::All => self.all,
+            GapFilter::Cover => self.cover,
+            GapFilter::Info => self.info,
+            GapFilter::Disc => self.disc,
+        }
+    }
+}
+
+struct ListCache {
+    generation: u64,
+    platform: Option<String>,
+    query: String,
+    sort: SortBy,
+    gap: GapFilter,
+    indices: Vec<usize>,
+    counts: GapCounts,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MusicFilter {
+    All,
+    Available,
+    OnStick,
+    None,
+}
+
+impl MusicFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Available => "Available",
+            Self::OnStick => "Has music",
+            Self::None => "Not found",
+        }
+    }
+
+    fn matches(self, status: music::Status) -> bool {
+        match self {
+            Self::All => true,
+            Self::Available => status == music::Status::Available,
+            Self::OnStick => status == music::Status::OnStick,
+            Self::None => status == music::Status::None,
+        }
+    }
+}
+
 pub struct Manager {
     view: View,
     library: Option<Arc<Library>>,
@@ -101,6 +150,8 @@ pub struct Manager {
     draft: Metadata,
     cover: Option<egui::TextureHandle>,
     filter: String,
+    gap_filter: GapFilter,
+    sort: SortBy,
     search_query: String,
     matches: Option<services::SearchResults>,
     match_index: Option<usize>,
@@ -119,7 +170,10 @@ pub struct Manager {
     backup_include_games: bool,
     migration_plan: Option<migrate::Plan>,
     music_rows: Option<Vec<music::Row>>,
-    thumbs: HashMap<String, Option<egui::TextureHandle>>,
+    music_filter: MusicFilter,
+    thumbs: thumbs::ThumbCache,
+    library_generation: u64,
+    list_cache: Option<ListCache>,
 }
 
 impl Manager {
@@ -134,6 +188,8 @@ impl Manager {
             draft: Metadata::default(),
             cover: None,
             filter: String::new(),
+            gap_filter: GapFilter::All,
+            sort: SortBy::Title,
             search_query: String::new(),
             matches: None,
             match_index: None,
@@ -152,7 +208,10 @@ impl Manager {
             backup_include_games: false,
             migration_plan: None,
             music_rows: None,
-            thumbs: HashMap::new(),
+            music_filter: MusicFilter::All,
+            thumbs: thumbs::ThumbCache::new(),
+            library_generation: 0,
+            list_cache: None,
         }
     }
 
@@ -234,8 +293,11 @@ impl Manager {
                 if !keep_platform {
                     self.platform = None;
                     self.filter.clear();
+                    self.gap_filter = GapFilter::All;
                 }
                 self.library = Some(Arc::new(library));
+                self.library_generation = self.library_generation.wrapping_add(1);
+                self.list_cache = None;
                 self.select(ctx, selected);
                 self.status = notice;
                 self.issues = None;
@@ -279,6 +341,9 @@ impl Manager {
                 self.status = health::summary(&issues);
                 self.error = false;
                 self.library = Some(Arc::new(library));
+                self.library_generation = self.library_generation.wrapping_add(1);
+                self.list_cache = None;
+                self.thumbs.clear();
                 self.issues = Some(issues);
             }
             Ok(Loaded::Bulk { library, outcomes }) => {
@@ -292,6 +357,9 @@ impl Manager {
                 );
                 self.error = false;
                 self.library = Some(Arc::new(library));
+                self.library_generation = self.library_generation.wrapping_add(1);
+                self.list_cache = None;
+                self.thumbs.clear();
                 self.bulk = Some(outcomes);
             }
             Ok(Loaded::Backup(message)) => {
@@ -316,6 +384,7 @@ impl Manager {
                 self.status = format!("Music: {on_stick} on the stick, {available} available.",);
                 self.error = false;
                 self.music_rows = Some(rows);
+                self.music_filter = MusicFilter::All;
             }
             Err(error) => self.set_error(error),
         }
@@ -329,6 +398,24 @@ impl Manager {
                 notice: String::new(),
             })
         });
+    }
+
+    fn reload_library(&mut self, ctx: &Context) {
+        if self.pending.is_some() || !self.leave_game() {
+            return;
+        }
+        if let Some(library) = self.library.clone() {
+            self.load_library(ctx, library.root.clone(), self.selected.clone());
+        }
+    }
+
+    fn close_library(&mut self, ctx: &Context) {
+        if self.pending.is_some() || !self.leave_game() {
+            return;
+        }
+        self.library = None;
+        self.select(ctx, None);
+        self.status.clear();
     }
 
     fn open_folder(&mut self, ctx: &Context) {
@@ -494,115 +581,113 @@ impl Manager {
             .frame(
                 egui::Frame::new()
                     .fill(theme::SURFACE)
-                    .inner_margin(egui::Margin::symmetric(16, 18)),
+                    .inner_margin(egui::Margin::symmetric(16, 22)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     ui.label(
                         RichText::new("LPSX")
                             .family(theme::bold())
-                            .size(22.0)
+                            .size(20.0)
                             .color(theme::TEXT),
                     );
-                    ui.label(RichText::new("Manager").size(12.0).color(theme::TEXT_3));
+                    ui.label(
+                        RichText::new("PSX")
+                            .family(theme::semibold())
+                            .size(20.0)
+                            .color(theme::ACCENT),
+                    );
                 });
                 ui.add_space(18.0);
                 let mut open = false;
-                let mut reload = false;
                 let mut close = false;
-                egui::Frame::new()
-                    .fill(theme::SURFACE_2)
-                    .stroke(egui::Stroke::new(1.0, theme::LINE))
-                    .corner_radius(egui::CornerRadius::same(14))
-                    .inner_margin(egui::Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        if let Some(library) = self.library.clone() {
-                            let name = library
-                                .root
-                                .file_name()
-                                .map(|name| name.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| library.root.to_string_lossy().into_owned());
+                ui::inset_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if let Some(library) = self.library.clone() {
+                        let name = library
+                            .root
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| library.root.to_string_lossy().into_owned());
+                        ui.horizontal(|ui| {
+                            ui::brand_icon(ui, ui::USB, 13.0, theme::ACCENT);
                             ui.label(
                                 RichText::new(name)
                                     .family(theme::medium())
                                     .color(theme::TEXT),
                             );
-                            if let Some(version) = &library.version {
-                                ui.small(format!("LPSX {version}"));
-                            } else if library.has_eris {
-                                ui.small("Project Eris detected");
-                            } else if !library.has_lpsx {
-                                ui.small("LPSX is not installed");
-                            }
-                            let games: usize = library
-                                .systems
-                                .iter()
-                                .map(|system| system.games.len())
-                                .sum();
-                            ui.small(format!("{games} games"));
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add_enabled(
-                                        self.pending.is_none(),
-                                        egui::Button::new("Reload"),
-                                    )
-                                    .clicked()
-                                    && self.leave_game()
-                                {
-                                    reload = true;
-                                }
-                                if ui
-                                    .add_enabled(self.pending.is_none(), egui::Button::new("Close"))
-                                    .clicked()
-                                    && self.leave_game()
-                                {
-                                    close = true;
-                                }
-                            });
-                        } else {
-                            ui.small("No stick open");
+                        });
+                        let mut details = Vec::new();
+                        if let Some(version) = &library.version {
+                            details.push(format!("LPSX {version}"));
+                        } else if library.has_eris {
+                            details.push("Project Eris".to_owned());
+                        } else if !library.has_lpsx {
+                            details.push("LPSX not installed".to_owned());
                         }
-                        ui.add_space(6.0);
-                        if ui
-                            .add_enabled(
-                                self.pending.is_none(),
-                                egui::Button::new("Open USB folder"),
-                            )
+                        let games: usize = library
+                            .systems
+                            .iter()
+                            .map(|system| system.games.len())
+                            .sum();
+                        details.push(format!("{games} games"));
+                        ui.small(details.join(" · "));
+                        ui.add_space(4.0);
+                        if ui::button(ui, Some(ui::EJECT), "Close", self.pending.is_none(), false)
                             .clicked()
+                        {
+                            close = true;
+                        }
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui::brand_icon(ui, ui::USB, 13.0, theme::TEXT_3);
+                            ui.label(
+                                RichText::new("No stick open")
+                                    .family(theme::medium())
+                                    .color(theme::TEXT_2),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        if ui::button(
+                            ui,
+                            Some(ui::FOLDER_OPEN),
+                            "Open USB folder",
+                            self.pending.is_none(),
+                            true,
+                        )
+                        .clicked()
                         {
                             open = true;
                         }
-                    });
+                    }
+                });
                 if open {
                     self.open_folder(ctx);
-                } else if reload && let Some(library) = self.library.clone() {
-                    self.load_library(ctx, library.root.clone(), self.selected.clone());
                 } else if close {
-                    self.library = None;
-                    self.select(ctx, None);
-                    self.status.clear();
+                    self.close_library(ctx);
                 }
                 ui.add_space(18.0);
-                for (view, label) in [
-                    (View::Library, "Library"),
-                    (View::Check, "Library check"),
-                    (View::Bulk, "Bulk autocomplete"),
-                    (View::Backup, "Backup"),
-                    (View::Migrate, "Migrate"),
-                    (View::Music, "Music"),
-                    (View::Updates, "Updates"),
+                for (view, code, label) in [
+                    (View::Library, ui::GAMEPAD, "Library"),
+                    (View::Check, ui::STETHOSCOPE, "Library check"),
+                    (View::Bulk, ui::WAND, "Bulk autocomplete"),
+                    (View::Backup, ui::BOX_ARCHIVE, "Backup"),
+                    (View::Migrate, ui::RIGHT_TO_BRACKET, "Migrate"),
+                    (View::Music, ui::MUSIC, "Music"),
+                    (View::Updates, ui::ARROWS_ROTATE, "Updates"),
                 ] {
                     let selected = self.view == view;
-                    let response = nav_item(ui, selected, label);
-                    if response.clicked() {
+                    if ui::nav_item(ui, code, label, selected).clicked() {
                         self.view = view;
                     }
                 }
                 ui.add_space(12.0);
                 if self.pending.is_some() {
-                    ui.spinner();
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Working…").size(13.0).color(theme::TEXT_2));
+                    });
                 }
                 if !self.status.is_empty() {
                     ui.label(RichText::new(&self.status).size(13.0).color(if self.error {
@@ -614,81 +699,284 @@ impl Manager {
             });
     }
 
-    fn ensure_thumbnails(&mut self, ctx: &Context, games: &[Game]) {
-        let Some(library) = self.library.clone() else {
-            return;
-        };
-        for game in games {
-            if self.thumbs.contains_key(&game.key) {
+    fn visible_indices(&mut self, system: &System) -> (Vec<usize>, GapCounts) {
+        let platform = Some(system.id.clone());
+        if let Some(cache) = &self.list_cache
+            && cache.generation == self.library_generation
+            && cache.platform == platform
+            && cache.query == self.filter
+            && cache.sort == self.sort
+            && cache.gap == self.gap_filter
+        {
+            return (cache.indices.clone(), cache.counts);
+        }
+        let query = self.filter.trim().to_lowercase();
+        let mut counts = GapCounts::default();
+        let mut indices = Vec::new();
+        for (index, game) in system.games.iter().enumerate() {
+            counts.all += 1;
+            let gaps = autofill::gaps(game);
+            if gaps.contains(&"cover") {
+                counts.cover += 1;
+            }
+            if gaps.contains(&"info") {
+                counts.info += 1;
+            }
+            if gaps.contains(&"disc") {
+                counts.disc += 1;
+            }
+            let matches_gap = match self.gap_filter {
+                GapFilter::All => true,
+                GapFilter::Cover => gaps.contains(&"cover"),
+                GapFilter::Info => gaps.contains(&"info"),
+                GapFilter::Disc => gaps.contains(&"disc"),
+            };
+            if !matches_gap {
                 continue;
             }
-            let texture = game.cover.as_ref().and_then(|cover| {
-                let relative = cover.strip_prefix(&library.root).ok()?;
-                let bytes = library
-                    .read_file_limited(relative, MAX_ART_BYTES as u64)
-                    .ok()?;
-                let image = decode_art(&bytes).ok()?.thumbnail(192, 192).to_rgba8();
-                let size = [image.width() as usize, image.height() as usize];
-                Some(ctx.load_texture(
-                    format!("thumb:{}", game.key),
-                    egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
-                    egui::TextureOptions::LINEAR,
-                ))
-            });
-            self.thumbs.insert(game.key.clone(), texture);
+            if !query.is_empty() {
+                let haystack = format!(
+                    "{} {} {}",
+                    game.metadata.title, game.serial, game.metadata.publisher
+                )
+                .to_lowercase();
+                if !haystack.contains(&query) {
+                    continue;
+                }
+            }
+            indices.push(index);
         }
+        let sort = self.sort;
+        let mut keyed = indices
+            .into_iter()
+            .map(|index| {
+                let game = &system.games[index];
+                let title = game.metadata.title.to_lowercase();
+                let key = match sort {
+                    SortBy::Title => title,
+                    SortBy::Year => {
+                        let year = if game.metadata.year.trim().is_empty() {
+                            "9999".to_owned()
+                        } else {
+                            game.metadata.year.trim().to_owned()
+                        };
+                        format!("{year}|{title}")
+                    }
+                    SortBy::Publisher => {
+                        let publisher = if game.metadata.publisher.trim().is_empty() {
+                            "~".to_owned()
+                        } else {
+                            game.metadata.publisher.trim().to_lowercase()
+                        };
+                        format!("{publisher}|{title}")
+                    }
+                };
+                (index, key)
+            })
+            .collect::<Vec<_>>();
+        keyed.sort_by(|left, right| left.1.cmp(&right.1));
+        let indices = keyed
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        self.list_cache = Some(ListCache {
+            generation: self.library_generation,
+            platform,
+            query: self.filter.clone(),
+            sort: self.sort,
+            gap: self.gap_filter,
+            indices: indices.clone(),
+            counts,
+        });
+        (indices, counts)
     }
 
     fn library_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         let Some(library) = self.library.clone() else {
-            ui.add_space(24.0);
+            ui::page_header(
+                ui,
+                ui::GAMEPAD,
+                "LIBRARY MANAGER",
+                "Open your LPSX stick.",
+                "Plug the PlayStation Classic’s USB stick into this computer and choose its root folder — the one with lpsx/ and games/. Everything is read and written on your machine.",
+            );
             let mut open = false;
-            egui::Frame::new()
-                .fill(theme::SURFACE)
-                .stroke(egui::Stroke::new(1.0_f32, theme::LINE))
-                .corner_radius(egui::CornerRadius::same(22))
-                .inner_margin(egui::Margin::same(28))
-                .show(ui, |ui| {
-                    ui.set_max_width(620.0);
-                    ui.label(
-                        RichText::new("LIBRARY MANAGER")
-                            .family(theme::medium())
-                            .size(12.0)
-                            .color(theme::TEXT_3),
-                    );
-                    ui.heading("Open your LPSX stick.");
-                    ui.label(
-                        "Plug the PlayStation Classic’s USB stick into this computer and choose its root folder — the one with lpsx/ and games/. Everything is read and written on your machine.",
-                    );
-                    ui.add_space(8.0);
-                    if ui
-                        .add_enabled(
-                            self.pending.is_none(),
-                            egui::Button::new(
-                                RichText::new("Open library").color(Color32::BLACK),
-                            )
-                            .fill(Color32::WHITE)
-                            .stroke(egui::Stroke::new(1.0_f32, Color32::WHITE)),
-                        )
-                        .clicked()
-                    {
-                        open = true;
-                    }
-                });
+            ui::card_frame().show(ui, |ui| {
+                ui.set_max_width(680.0);
+                ui.label(
+                    RichText::new("No stick is open yet.")
+                        .family(theme::medium())
+                        .size(18.0)
+                        .color(theme::TEXT),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Choose the folder that contains lpsx/ and games/. The manager reads and writes it on this computer.",
+                    )
+                    .color(theme::TEXT_2),
+                );
+                ui.add_space(14.0);
+                if ui::button(
+                    ui,
+                    Some(ui::FOLDER_OPEN),
+                    "Open USB folder",
+                    self.pending.is_none(),
+                    true,
+                )
+                .clicked()
+                {
+                    open = true;
+                }
+            });
+            ui.add_space(16.0);
+            let tips = [
+                (
+                    ui::BOX_ARCHIVE,
+                    "Back it up first",
+                    "Every file is read back and checked after writing, but a failing stick can still corrupt other files.",
+                ),
+                (
+                    ui::EJECT,
+                    "Eject before unplugging",
+                    "Pulling the stick out while the manager is writing can damage the last files written.",
+                ),
+                (
+                    ui::FOLDER_OPEN,
+                    "Choose the root folder",
+                    "The manager reads and writes the folder directly, without uploading anything.",
+                ),
+            ];
+            ui.horizontal_wrapped(|ui| {
+                for (code, title, text) in tips {
+                    ui::card_frame().show(ui, |ui| {
+                        ui.set_width(240.0);
+                        ui::icon(ui, code, 18.0, theme::TEXT);
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(title)
+                                .family(theme::medium())
+                                .color(theme::TEXT),
+                        );
+                        ui.label(RichText::new(text).size(14.0).color(theme::TEXT_2));
+                    });
+                }
+            });
             if open {
                 self.open_folder(ctx);
             }
             return;
         };
-        ui.label(
-            RichText::new("LIBRARY")
-                .family(theme::medium())
-                .size(12.0)
-                .color(theme::TEXT_3),
-        );
-        ui.heading("Library");
+        let root_name = library
+            .root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| library.root.to_string_lossy().into_owned());
+        let total_games: usize = library
+            .systems
+            .iter()
+            .map(|system| system.games.len())
+            .sum();
+        let platform_count = library.systems.len();
+        let mut reload = false;
+        let mut close = false;
+        let mut go_updates = false;
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui::brand_icon(ui, ui::USB, 13.0, theme::ACCENT);
+                    ui.label(
+                        RichText::new("STICK OPEN")
+                            .family(theme::medium())
+                            .size(12.0)
+                            .color(theme::TEXT_3),
+                    );
+                });
+                ui.label(
+                    RichText::new(root_name)
+                        .family(theme::semibold())
+                        .size(34.0)
+                        .color(theme::TEXT),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(
+                        RichText::new(format!("{total_games} games on {platform_count} platforms"))
+                            .size(14.0)
+                            .color(theme::TEXT_2),
+                    );
+                    if let Some(version) = &library.version {
+                        ui.label(RichText::new("·").size(14.0).color(theme::TEXT_3));
+                        ui.label(
+                            RichText::new(format!("LPSX {version}"))
+                                .size(14.0)
+                                .color(theme::TEXT_2),
+                        );
+                    } else if library.has_eris {
+                        ui.label(RichText::new("·").size(14.0).color(theme::TEXT_3));
+                        ui.label(
+                            RichText::new("Project Eris detected")
+                                .size(14.0)
+                                .color(theme::TEXT_2),
+                        );
+                    } else if !library.has_lpsx {
+                        ui.label(RichText::new("·").size(14.0).color(theme::TEXT_3));
+                        ui.label(
+                            RichText::new("LPSX is not installed")
+                                .size(14.0)
+                                .color(theme::TEXT_2),
+                        );
+                    }
+                    if library.has_lpsx {
+                        ui.label(RichText::new("·").size(14.0).color(theme::TEXT_3));
+                        if ui
+                            .link(RichText::new("check for updates").size(14.0))
+                            .clicked()
+                        {
+                            go_updates = true;
+                        }
+                    }
+                });
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui::button(ui, Some(ui::CLOSE), "Close", self.pending.is_none(), false).clicked()
+                {
+                    close = true;
+                }
+                ui.add_space(4.0);
+                if ui::button(
+                    ui,
+                    Some(ui::ROTATE_RIGHT),
+                    "Reload",
+                    self.pending.is_none(),
+                    false,
+                )
+                .clicked()
+                {
+                    reload = true;
+                }
+            });
+        });
+        ui.add_space(6.0);
+        if go_updates {
+            self.view = View::Updates;
+            return;
+        }
+        if close {
+            self.close_library(ctx);
+            return;
+        }
+        if reload {
+            self.reload_library(ctx);
+            return;
+        }
         if library.systems.is_empty() {
-            ui.label("No supported library was found in this folder.");
+            ui::empty_state(
+                ui,
+                ui::CIRCLE_INFO,
+                "No games found on this stick",
+                "LPSX is installed but declares no platforms. Reinstall it from Updates or choose another USB folder.",
+            );
             return;
         }
 
@@ -704,42 +992,15 @@ impl Manager {
             })
             .unwrap_or(&library.systems[0]);
         let mut next_platform = None;
-        egui::ScrollArea::horizontal()
-            .id_salt("platforms")
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for platform in &library.systems {
-                        let selected = platform.id == active.id;
-                        let label = format!("{}  {}", platform.name, platform.games.len());
-                        let response = ui.add(
-                            egui::Button::new(RichText::new(label).family(theme::medium()).color(
-                                if selected {
-                                    Color32::BLACK
-                                } else {
-                                    theme::TEXT_2
-                                },
-                            ))
-                            .fill(if selected {
-                                Color32::WHITE
-                            } else {
-                                theme::SURFACE_2
-                            })
-                            .stroke(egui::Stroke::new(
-                                1.0,
-                                if selected {
-                                    Color32::WHITE
-                                } else {
-                                    theme::LINE
-                                },
-                            ))
-                            .corner_radius(egui::CornerRadius::same(18)),
-                        );
-                        if response.clicked() {
-                            next_platform = Some(platform.id.clone());
-                        }
-                    }
-                });
-            });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            for platform in &library.systems {
+                let selected = platform.id == active.id;
+                if ui::tab(ui, &platform.name, platform.games.len(), selected).clicked() {
+                    next_platform = Some(platform.id.clone());
+                }
+            }
+        });
         if let Some(id) = next_platform.filter(|id| id != &active.id)
             && self.pending.is_none()
             && self.leave_game()
@@ -747,141 +1008,245 @@ impl Manager {
             self.platform = Some(id);
             self.select(ctx, None);
             self.filter.clear();
+            self.gap_filter = GapFilter::All;
             return;
         }
 
         ui.add_space(4.0);
+        let add_label = if active.layout == Layout::Apps {
+            "Add app"
+        } else {
+            "Add game"
+        };
         let mut add_system = None;
-        ui.horizontal(|ui| {
-            let label = if active.layout == Layout::Apps {
-                "Add app"
-            } else {
-                "Add game"
-            };
-            let search_width = (ui.available_width() - 150.0).max(160.0);
-            ui.add_sized(
-                [search_width, 40.0],
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Search by title, serial or publisher"),
-            );
-            if ui
-                .add_enabled(
+        let mut go_bulk = false;
+        if ui.available_width() >= 760.0 {
+            ui.horizontal(|ui| {
+                let search_width = (ui.available_width() - 390.0).clamp(220.0, 440.0);
+                ui::search_input(ui, &mut self.filter, search_width);
+                ui.add_space(4.0);
+                egui::ComboBox::from_id_salt("sort")
+                    .width(135.0)
+                    .selected_text(self.sort.label())
+                    .show_ui(ui, |ui| {
+                        for sort in [SortBy::Title, SortBy::Year, SortBy::Publisher] {
+                            ui.selectable_value(&mut self.sort, sort, sort.label());
+                        }
+                    });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui::button(
+                        ui,
+                        Some(ui::PLUS),
+                        add_label,
+                        self.pending.is_none() && self.selected.is_none(),
+                        false,
+                    )
+                    .clicked()
+                    {
+                        add_system = Some(active.clone());
+                    }
+                    ui.add_space(4.0);
+                    if ui::button(
+                        ui,
+                        Some(ui::WAND),
+                        "Auto-fill",
+                        self.pending.is_none(),
+                        false,
+                    )
+                    .clicked()
+                    {
+                        go_bulk = true;
+                    }
+                });
+            });
+        } else {
+            ui.horizontal(|ui| {
+                let search_width = (ui.available_width() - 130.0).max(160.0);
+                ui::search_input(ui, &mut self.filter, search_width);
+                if ui::button(
+                    ui,
+                    Some(ui::PLUS),
+                    add_label,
                     self.pending.is_none() && self.selected.is_none(),
-                    egui::Button::new(label),
+                    false,
                 )
                 .clicked()
-            {
-                add_system = Some(active.clone());
-            }
-        });
+                {
+                    add_system = Some(active.clone());
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("sort")
+                    .width(135.0)
+                    .selected_text(self.sort.label())
+                    .show_ui(ui, |ui| {
+                        for sort in [SortBy::Title, SortBy::Year, SortBy::Publisher] {
+                            ui.selectable_value(&mut self.sort, sort, sort.label());
+                        }
+                    });
+                if ui::button(
+                    ui,
+                    Some(ui::WAND),
+                    "Auto-fill",
+                    self.pending.is_none(),
+                    false,
+                )
+                .clicked()
+                {
+                    go_bulk = true;
+                }
+            });
+        }
         if let Some(system) = add_system {
             self.add_game(ctx, system);
             return;
         }
-
-        let query = self.filter.trim().to_lowercase();
-        let games = active
-            .games
-            .iter()
-            .filter(|game| {
-                [&game.metadata.title, &game.serial, &game.metadata.publisher]
-                    .into_iter()
-                    .any(|value| value.to_lowercase().contains(&query))
-            })
-            .collect::<Vec<_>>();
-        self.ensure_thumbnails(ctx, &active.games);
-        ui.add_space(10.0);
-        if games.is_empty() {
-            ui.label("No games match this view.");
+        if go_bulk {
+            self.view = View::Bulk;
             return;
         }
+
+        let (indices, counts) = self.visible_indices(active);
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+            for filter in [
+                GapFilter::All,
+                GapFilter::Cover,
+                GapFilter::Info,
+                GapFilter::Disc,
+            ] {
+                let count = counts.count(filter);
+                if filter != GapFilter::All && count == 0 {
+                    continue;
+                }
+                if ui::chip(
+                    ui,
+                    filter.label(active.layout == Layout::Apps),
+                    count,
+                    self.gap_filter == filter,
+                )
+                .clicked()
+                {
+                    self.gap_filter = filter;
+                }
+            }
+        });
+        ui.add_space(2.0);
+        let layout_description = match active.layout {
+            Layout::PlayStation => format!(
+                "one folder per game with a Game.ini ({})",
+                active.extensions.join(", ")
+            ),
+            Layout::Apps => "one folder per app with an app.ini".to_owned(),
+            Layout::Files => format!("one file per game ({})", active.extensions.join(", ")),
+        };
+        ui.label(
+            RichText::new(format!("{} · {layout_description}", active.dir.display()))
+                .monospace()
+                .size(12.0)
+                .color(theme::TEXT_3),
+        );
+        if indices.is_empty() {
+            if !self.filter.trim().is_empty() || self.gap_filter != GapFilter::All {
+                ui::empty_state(
+                    ui,
+                    ui::SEARCH,
+                    "Nothing matches.",
+                    "Try a different search, platform or filter.",
+                );
+            } else if active.layout == Layout::Apps {
+                ui::empty_state(
+                    ui,
+                    ui::BOX_ARCHIVE,
+                    "No apps yet.",
+                    &format!(
+                        "Each app is a folder with an app.ini in {}.",
+                        active.dir.display()
+                    ),
+                );
+            } else {
+                ui::empty_state(
+                    ui,
+                    ui::GAMEPAD,
+                    "No games on this platform yet.",
+                    "Add a game to this platform or choose another tab.",
+                );
+            }
+            return;
+        }
+
+        let available = (ui.available_width() - 18.0).max(150.0);
+        let gap = 16.0;
+        let columns = (((available + gap) / (150.0 + gap)).floor() as usize).max(1);
+        let card_width = ((available - columns.saturating_sub(1) as f32 * gap) / columns as f32)
+            .clamp(150.0, 190.0);
+        let card_height = ui::game_card_height(card_width);
+        let rows = indices.len().div_ceil(columns);
         let selected_key = self.selected.clone();
         let pending = self.pending.is_some();
+        let media_icon = if active.media_art == "disc" {
+            ui::COMPACT_DISC
+        } else {
+            ui::SD_CARD
+        };
         let mut chosen = None;
+        let thumbs = &mut self.thumbs;
+        ui.spacing_mut().item_spacing.y = 18.0;
         egui::ScrollArea::vertical()
             .id_salt("games")
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(14.0, 18.0);
-                    for game in &games {
-                        let selected = selected_key.as_ref() == Some(&game.key);
-                        let texture = self.thumbs.get(&game.key).cloned().flatten();
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(150.0, 214.0),
-                            egui::Layout::top_down(egui::Align::Center),
-                            |ui| {
-                                let response = if let Some(texture) = &texture {
-                                    let image = egui::Image::new(texture)
-                                        .fit_to_exact_size(egui::vec2(128.0, 128.0));
-                                    ui.add_enabled(
-                                        !pending,
-                                        egui::Button::image(image)
-                                            .fill(theme::SURFACE_2)
-                                            .stroke(egui::Stroke::new(
-                                                1.0,
-                                                if selected {
-                                                    Color32::WHITE
-                                                } else {
-                                                    theme::LINE
-                                                },
-                                            ))
-                                            .corner_radius(egui::CornerRadius::same(14)),
-                                    )
-                                } else {
-                                    ui.add_enabled(
-                                        !pending,
-                                        egui::Button::new(
-                                            RichText::new("No cover")
-                                                .size(13.0)
-                                                .color(theme::TEXT_3),
-                                        )
-                                        .min_size(egui::vec2(128.0, 128.0))
-                                        .fill(theme::SURFACE_2)
-                                        .stroke(egui::Stroke::new(
-                                            1.0,
-                                            if selected {
-                                                Color32::WHITE
-                                            } else {
-                                                theme::LINE
-                                            },
-                                        ))
-                                        .corner_radius(egui::CornerRadius::same(14)),
-                                    )
-                                };
-                                if response.on_hover_text(&game.metadata.title).clicked()
-                                    && !selected
-                                {
-                                    chosen = Some(game.key.clone());
-                                }
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&game.metadata.title)
-                                            .size(14.0)
-                                            .color(theme::TEXT),
-                                    )
-                                    .truncate(),
-                                );
-                                if game.native {
-                                    ui.small(RichText::new("Native port").color(theme::ACCENT));
-                                } else if game.missing_content {
-                                    ui.small(RichText::new("Missing files").color(theme::DANGER));
-                                } else {
-                                    let meta = [
-                                        game.metadata.year.as_str(),
-                                        game.metadata.publisher.as_str(),
-                                    ]
-                                    .into_iter()
-                                    .filter(|value| !value.is_empty())
-                                    .collect::<Vec<_>>()
-                                    .join(" · ");
-                                    if !meta.is_empty() {
-                                        ui.small(RichText::new(meta).color(theme::TEXT_3));
-                                    }
-                                }
-                            },
-                        );
-                    }
-                });
+            .auto_shrink([false, false])
+            .show_rows(ui, card_height, rows, |ui, range| {
+                for row in range {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for column in 0..columns {
+                            let position = row * columns + column;
+                            let Some(&index) = indices.get(position) else {
+                                break;
+                            };
+                            let Some(game) = active.games.get(index) else {
+                                continue;
+                            };
+                            let state = thumbs.get(ctx, &library, game);
+                            let (texture, loading) = match &state {
+                                thumbs::ThumbState::Ready(texture) => (Some(texture), false),
+                                thumbs::ThumbState::Loading => (None, true),
+                                thumbs::ThumbState::Missing => (None, false),
+                            };
+                            let selected = selected_key.as_deref() == Some(game.key.as_str());
+                            let meta = [
+                                game.metadata.year.as_str(),
+                                game.metadata.publisher.as_str(),
+                            ]
+                            .into_iter()
+                            .filter(|value| !value.trim().is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                            let missing_info = autofill::gaps(game).contains(&"info");
+                            let response = ui::game_card(
+                                ui,
+                                ui::GameCard {
+                                    width: card_width,
+                                    title: &game.metadata.title,
+                                    meta: &meta,
+                                    texture,
+                                    loading,
+                                    selected,
+                                    enabled: !pending,
+                                    native: game.native,
+                                    missing: game.missing_content,
+                                    missing_info,
+                                    media_icon,
+                                },
+                            );
+                            if response.clicked() && !selected {
+                                chosen = Some(game.key.clone());
+                            }
+                        }
+                    });
+                }
             });
         if let Some(key) = chosen
             && self.leave_game()
@@ -901,12 +1266,14 @@ impl Manager {
                     .find(|system| system.games.iter().any(|item| item.key == game.key))
             })
             .cloned();
+        let mut close_editor = false;
         egui::SidePanel::right("editor")
             .default_width(390.0)
             .width_range(300.0..=470.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::SURFACE)
+                    .stroke(egui::Stroke::new(1.0_f32, theme::LINE))
                     .inner_margin(egui::Margin::symmetric(18, 18)),
             )
             .show(ctx, |ui| {
@@ -914,13 +1281,35 @@ impl Manager {
                     .id_salt(&game.key)
                     .show(ui, |ui| {
                         ui.add_enabled_ui(self.pending.is_none(), |ui| {
-                            ui.label(
-                                RichText::new("GAME")
-                                    .family(theme::medium())
-                                    .size(12.0)
-                                    .color(theme::TEXT_3),
-                            );
-                            ui.heading(&game.metadata.title);
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui::icon(ui, ui::GAMEPAD, 12.0, theme::TEXT_3);
+                                        ui.label(
+                                            RichText::new("GAME")
+                                                .family(theme::medium())
+                                                .size(12.0)
+                                                .color(theme::TEXT_3),
+                                        );
+                                    });
+                                    ui.heading(&game.metadata.title);
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui::small_button(
+                                            ui,
+                                            Some(ui::CLOSE),
+                                            "Close",
+                                            self.pending.is_none(),
+                                        )
+                                        .clicked()
+                                        {
+                                            close_editor = true;
+                                        }
+                                    },
+                                );
+                            });
                             ui.collapsing("USB files", |ui| {
                                 ui.label(format!("Folder · {}", game.dir.display()));
                                 for file in &game.content {
@@ -935,59 +1324,86 @@ impl Manager {
                                 );
                             }
                             if let Some(system) = &system {
-                                ui.horizontal_wrapped(|ui| {
-                                    for kind in [
-                                        ArtKind::Cover,
-                                        ArtKind::Background,
-                                        ArtKind::MediaArt,
-                                        ArtKind::Logo,
-                                    ] {
-                                        if ops::art_path(&game, system, kind).is_none() {
-                                            continue;
-                                        }
-                                        if ui.button(format!("Set {}…", kind.label())).clicked()
-                                            && self.leave_game()
-                                            && let Some(path) = rfd::FileDialog::new()
-                                                .add_filter(
-                                                    "Images",
-                                                    &["png", "jpg", "jpeg", "webp"],
-                                                )
-                                                .pick_file()
-                                        {
-                                            self.set_art(
-                                                ctx,
-                                                game.clone(),
-                                                system.clone(),
-                                                kind,
-                                                move || read_image(&path),
+                                egui::Grid::new("game-art-actions")
+                                    .num_columns(3)
+                                    .spacing([8.0, 6.0])
+                                    .show(ui, |ui| {
+                                        for kind in [
+                                            ArtKind::Cover,
+                                            ArtKind::Background,
+                                            ArtKind::MediaArt,
+                                            ArtKind::Logo,
+                                        ] {
+                                            if ops::art_path(&game, system, kind).is_none() {
+                                                continue;
+                                            }
+                                            ui.label(
+                                                RichText::new(kind.label())
+                                                    .size(13.0)
+                                                    .color(theme::TEXT_3),
                                             );
-                                        }
-                                        if ops::has_art(&game, kind)
-                                            && ui
-                                                .button(format!(
-                                                    "Remove {}",
-                                                    kind.label().to_lowercase()
-                                                ))
+                                            if ui::small_button(
+                                                ui,
+                                                Some(ui::IMAGE),
+                                                "Set",
+                                                self.pending.is_none(),
+                                            )
+                                            .clicked()
+                                                && self.leave_game()
+                                                && let Some(path) = rfd::FileDialog::new()
+                                                    .add_filter(
+                                                        "Images",
+                                                        &["png", "jpg", "jpeg", "webp"],
+                                                    )
+                                                    .pick_file()
+                                            {
+                                                self.set_art(
+                                                    ctx,
+                                                    game.clone(),
+                                                    system.clone(),
+                                                    kind,
+                                                    move || read_image(&path),
+                                                );
+                                            }
+                                            if ops::has_art(&game, kind) {
+                                                if ui::small_button(
+                                                    ui,
+                                                    Some(ui::TRASH),
+                                                    "Remove",
+                                                    self.pending.is_none(),
+                                                )
                                                 .clicked()
-                                            && self.leave_game()
-                                        {
-                                            self.remove_art(ctx, game.clone(), kind);
+                                                    && self.leave_game()
+                                                {
+                                                    self.remove_art(ctx, game.clone(), kind);
+                                                }
+                                            } else {
+                                                ui.label("");
+                                            }
+                                            ui.end_row();
                                         }
-                                    }
-                                });
+                                    });
                             }
-                            if ui.button("Remove game from USB").clicked() && self.leave_game() {
+                            if ui::danger_button(
+                                ui,
+                                Some(ui::TRASH),
+                                "Remove game from USB",
+                                self.pending.is_none(),
+                            )
+                            .clicked()
+                                && self.leave_game()
+                            {
                                 self.confirm_remove = Some(game.clone());
                             }
                             ui.separator();
-                            text_field(ui, "Title", &mut self.draft.title);
-                            text_field(ui, "Publisher", &mut self.draft.publisher);
-                            text_field(ui, "Developer", &mut self.draft.developer);
+                            ui::text_field(ui, "Title", &mut self.draft.title);
+                            ui::text_field(ui, "Publisher", &mut self.draft.publisher);
+                            ui::text_field(ui, "Developer", &mut self.draft.developer);
                             ui.horizontal(|ui| {
-                                text_field(ui, "Year", &mut self.draft.year);
-                                text_field(ui, "Players", &mut self.draft.players);
+                                ui::text_field(ui, "Year", &mut self.draft.year);
+                                ui::text_field(ui, "Players", &mut self.draft.players);
                             });
-                            text_field(ui, "Genre", &mut self.draft.genre);
+                            ui::text_field(ui, "Genre", &mut self.draft.genre);
                             ui.label("Description");
                             ui.add(
                                 egui::TextEdit::multiline(&mut self.draft.description)
@@ -995,15 +1411,19 @@ impl Manager {
                                     .desired_width(f32::INFINITY),
                             );
                             ui.horizontal(|ui| {
-                                if ui
-                                    .add_enabled(self.dirty(), egui::Button::new("Save to USB"))
+                                if ui::button(ui, Some(ui::SAVE), "Save to USB", self.dirty(), true)
                                     .clicked()
                                 {
                                     self.save_metadata(ctx, game.clone());
                                 }
-                                if ui
-                                    .add_enabled(self.dirty(), egui::Button::new("Discard edits"))
-                                    .clicked()
+                                if ui::button(
+                                    ui,
+                                    Some(ui::CLOSE),
+                                    "Discard edits",
+                                    self.dirty(),
+                                    false,
+                                )
+                                .clicked()
                                 {
                                     self.draft = game.metadata.clone();
                                 }
@@ -1013,12 +1433,31 @@ impl Manager {
                         });
                     });
             });
+        if close_editor && self.leave_game() {
+            self.select(ctx, None);
+        }
     }
 
     fn search(&mut self, ui: &mut egui::Ui, ctx: &Context, game: &Game) {
-        ui.heading("Find information");
+        ui.horizontal(|ui| {
+            ui::icon(ui, ui::SEARCH, 14.0, theme::TEXT_3);
+            ui.label(
+                RichText::new("Find information")
+                    .family(theme::semibold())
+                    .size(18.0)
+                    .color(theme::TEXT),
+            );
+        });
         ui.add(egui::TextEdit::singleline(&mut self.search_query).hint_text("Game title"));
-        if ui.button("Search").clicked() {
+        if ui::button(
+            ui,
+            Some(ui::SEARCH),
+            "Search",
+            self.pending.is_none(),
+            false,
+        )
+        .clicked()
+        {
             let Some(system) = self.library.as_ref().and_then(|library| {
                 library
                     .systems
@@ -1066,19 +1505,38 @@ impl Manager {
                 if let Some(system) = system {
                     if ops::art_path(game, system, ArtKind::Cover).is_some()
                         && let Some(url) = result.cover_url(&system.id)
-                        && ui.button("Use cover from this result").clicked()
+                        && ui::small_button(
+                            ui,
+                            Some(ui::IMAGE),
+                            "Use cover from this result",
+                            self.pending.is_none(),
+                        )
+                        .clicked()
                     {
                         art = Some((ArtKind::Cover, url));
                     }
                     if ops::art_path(game, system, ArtKind::Logo).is_some()
                         && let Some(url) = result.logo_url(&system.id)
-                        && ui.button("Use logo from this result").clicked()
+                        && ui::small_button(
+                            ui,
+                            Some(ui::IMAGE),
+                            "Use logo from this result",
+                            self.pending.is_none(),
+                        )
+                        .clicked()
                     {
                         art = Some((ArtKind::Logo, url));
                     }
                     if ops::art_path(game, system, ArtKind::Background).is_some() {
                         for (label, url) in result.background_urls(&system.id) {
-                            if ui.button(format!("Use {label} as background")).clicked() {
+                            if ui::small_button(
+                                ui,
+                                Some(ui::IMAGE),
+                                &format!("Use {label} as background"),
+                                self.pending.is_none(),
+                            )
+                            .clicked()
+                            {
                                 art = Some((ArtKind::Background, url));
                             }
                         }
@@ -1091,13 +1549,17 @@ impl Manager {
                         .iter()
                         .zip(self.match_fields)
                         .all(|(value, selected)| value.is_none() || selected);
-                    if ui
-                        .button(if all_selected {
+                    if ui::small_button(
+                        ui,
+                        Some(ui::CHECK),
+                        if all_selected {
                             "Clear selection"
                         } else {
                             "Select all"
-                        })
-                        .clicked()
+                        },
+                        true,
+                    )
+                    .clicked()
                     {
                         self.match_fields = values.map(|value| value.is_some() && !all_selected);
                     }
@@ -1110,12 +1572,14 @@ impl Manager {
                             ui.checkbox(selected, label).on_hover_text(value);
                         }
                     }
-                    if ui
-                        .add_enabled(
-                            self.match_fields.iter().any(|&selected| selected),
-                            egui::Button::new("Copy selected fields into editor"),
-                        )
-                        .clicked()
+                    if ui::button(
+                        ui,
+                        Some(ui::CHECK),
+                        "Copy selected fields into editor",
+                        self.match_fields.iter().any(|&selected| selected),
+                        false,
+                    )
+                    .clicked()
                     {
                         let draft = &mut self.draft;
                         let fields = [
@@ -1161,8 +1625,9 @@ impl Manager {
     }
 
     fn updates(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        page_intro(
+        ui::page_header(
             ui,
+            ui::ARROWS_ROTATE,
             "UPDATES",
             "Updates",
             "Install or update LPSX on the selected stick from the latest published release.",
@@ -1170,14 +1635,31 @@ impl Manager {
         if let Some(library) = &self.library
             && let Some(version) = &library.version
         {
-            ui.label(format!("Installed · {version}"));
+            ui::inset_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui::icon(ui, ui::ARROWS_ROTATE, 14.0, theme::ACCENT);
+                    ui.label(
+                        RichText::new("Installed")
+                            .family(theme::medium())
+                            .color(theme::TEXT_2),
+                    );
+                    ui.label(
+                        RichText::new(version)
+                            .family(theme::medium())
+                            .color(theme::TEXT),
+                    );
+                });
+            });
+            ui.add_space(10.0);
         }
-        if ui
-            .add_enabled(
-                self.pending.is_none(),
-                egui::Button::new("Check latest LPSX release"),
-            )
-            .clicked()
+        if ui::button(
+            ui,
+            Some(ui::ARROWS_ROTATE),
+            "Check latest LPSX release",
+            self.pending.is_none(),
+            false,
+        )
+        .clicked()
         {
             self.start(ctx, "Checking releases…", || {
                 services::latest_release()
@@ -1186,57 +1668,74 @@ impl Manager {
             });
         }
         if let Some(release) = self.release.clone() {
-            if let Ok(url) = url::Url::parse(&release.html_url)
-                && url.scheme() == "https"
-                && url.host_str() == Some("github.com")
-            {
-                ui.hyperlink_to(format!("Open {} on GitHub", release.tag), url.as_str());
-            }
-            if !release.name.is_empty() {
-                ui.label(&release.name);
-            }
-            ui.small(format!("Version {}", release.version));
-            if let Some(asset) = &release.asset {
-                ui.small(format!("{} · {} MiB", asset.name, asset.size / 1024 / 1024));
-            }
-            if let Some(digest) = &release.sha256 {
-                ui.label(format!("Archive SHA-256 · {digest}"));
-            }
-            if ui
-                .add_enabled(
+            ui.add_space(12.0);
+            ui::card_frame().show(ui, |ui| {
+                if let Ok(url) = url::Url::parse(&release.html_url)
+                    && url.scheme() == "https"
+                    && url.host_str() == Some("github.com")
+                {
+                    ui.horizontal(|ui| {
+                        ui::icon(ui, ui::ARROW_UP_RIGHT, 13.0, theme::TEXT_3);
+                        ui.hyperlink_to(format!("Open {} on GitHub", release.tag), url.as_str());
+                    });
+                }
+                if !release.name.is_empty() {
+                    ui.label(RichText::new(&release.name).family(theme::medium()));
+                }
+                ui.small(format!("Version {}", release.version));
+                if let Some(asset) = &release.asset {
+                    ui.small(format!("{} · {} MiB", asset.name, asset.size / 1024 / 1024));
+                }
+                if let Some(digest) = &release.sha256 {
+                    ui.label(format!("Archive SHA-256 · {digest}"));
+                }
+                ui.add_space(8.0);
+                if ui::button(
+                    ui,
+                    Some(ui::CHECK),
+                    "Verify release manifest",
                     self.pending.is_none() && release.manifest.is_some(),
-                    egui::Button::new("Verify release manifest"),
+                    false,
                 )
                 .clicked()
-            {
-                let release = release.clone();
-                self.start(ctx, "Verifying the release manifest…", move || {
-                    services::fetch_manifest(&release)
-                        .map(Loaded::VerifiedManifest)
-                        .map_err(|error| error.to_string())
-                });
-            }
-            if let Some(library) = self.library.clone()
-                && ui
-                    .add_enabled(
+                {
+                    let release = release.clone();
+                    self.start(ctx, "Verifying the release manifest…", move || {
+                        services::fetch_manifest(&release)
+                            .map(Loaded::VerifiedManifest)
+                            .map_err(|error| error.to_string())
+                    });
+                }
+                if let Some(library) = self.library.clone()
+                    && ui::button(
+                        ui,
+                        Some(ui::DOWNLOAD),
+                        "Install or update on this USB stick",
                         self.pending.is_none() && release.manifest.is_some(),
-                        egui::Button::new("Install or update on this USB stick"),
+                        true,
                     )
                     .clicked()
-            {
-                let root = library.root.clone();
-                let selected = self.selected.clone();
-                self.start(ctx, "Installing or updating LPSX…", move || {
-                    let notice = crate::update::apply_update(&library, &release, |_, _| {})?;
-                    Ok(Loaded::Library {
-                        library: Library::open(root)?,
-                        selected,
-                        notice,
-                    })
-                });
-            }
+                {
+                    let root = library.root.clone();
+                    let selected = self.selected.clone();
+                    self.start(ctx, "Installing or updating LPSX…", move || {
+                        let notice = crate::update::apply_update(&library, &release, |_, _| {})?;
+                        Ok(Loaded::Library {
+                            library: Library::open(root)?,
+                            selected,
+                            notice,
+                        })
+                    });
+                }
+            });
         } else if self.release_checked {
-            ui.label("No LPSX release is available.");
+            ui.add_space(12.0);
+            ui::empty_state(
+                ui,
+                ui::CIRCLE_INFO,
+                "No LPSX release is available.",
+                "Check again later or verify that the public release service is reachable.",
+            );
         }
     }
 
@@ -1268,57 +1767,94 @@ impl Manager {
     }
 
     fn check_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        page_intro(
+        ui::page_header(
             ui,
+            ui::STETHOSCOPE,
             "LIBRARY CHECK",
             "Library check",
             "Find misplaced games, incomplete metadata and disc files that would stop LPSX from listing or starting them.",
         );
         if self.library.is_none() {
-            ui.label("Open a USB library first.");
+            ui::empty_state(
+                ui,
+                ui::STETHOSCOPE,
+                "Open a USB library first.",
+                "Choose the LPSX stick folder to check its games and files.",
+            );
             return;
         }
-        if ui
-            .add_enabled(
-                self.pending.is_none(),
-                egui::Button::new("Check the library"),
-            )
-            .clicked()
+        if ui::button(
+            ui,
+            Some(ui::STETHOSCOPE),
+            "Check the library",
+            self.pending.is_none(),
+            false,
+        )
+        .clicked()
         {
             self.run_check(ctx);
         }
         let Some(issues) = self.issues.clone() else {
             return;
         };
+        ui.add_space(10.0);
         if issues.is_empty() {
-            ui.label("No problems found.");
+            ui::inset_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui::icon(ui, ui::CHECK, 16.0, theme::OK);
+                    ui.label(
+                        RichText::new("No problems found.")
+                            .family(theme::medium())
+                            .color(theme::TEXT),
+                    );
+                });
+            });
             return;
         }
-        ui.label(health::summary(&issues));
-        ui.separator();
+        ui.label(RichText::new(health::summary(&issues)).color(theme::TEXT_2));
+        ui.add_space(6.0);
         let mut repair = None;
         egui::ScrollArea::vertical()
             .id_salt("issues")
             .show(ui, |ui| {
                 for issue in &issues {
-                    let color = match issue.severity {
-                        health::Severity::Error => Color32::from_rgb(255, 107, 107),
-                        health::Severity::Warning => Color32::from_rgb(255, 196, 0),
-                        health::Severity::Info => Color32::LIGHT_GRAY,
+                    let (color, code) = match issue.severity {
+                        health::Severity::Error => (theme::DANGER, ui::TRIANGLE_EXCLAMATION),
+                        health::Severity::Warning => (theme::WARNING, ui::TRIANGLE_EXCLAMATION),
+                        health::Severity::Info => (theme::TEXT_2, ui::CIRCLE_INFO),
                     };
-                    ui.label(RichText::new(&issue.title).strong().color(color));
-                    ui.label(&issue.detail);
-                    if let Some(path) = &issue.where_path {
-                        ui.small(path);
-                    }
-                    if let Some(fix) = &issue.fix
-                        && ui
-                            .add_enabled(self.pending.is_none(), egui::Button::new(&fix.label))
+                    ui::inset_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui::icon(ui, code, 14.0, color);
+                            ui.label(
+                                RichText::new(&issue.title)
+                                    .family(theme::medium())
+                                    .color(color),
+                            );
+                        });
+                        ui.label(RichText::new(&issue.detail).color(theme::TEXT_2));
+                        if let Some(path) = &issue.where_path {
+                            ui.label(
+                                RichText::new(path.clone())
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(theme::TEXT_3),
+                            );
+                        }
+                        if let Some(fix) = &issue.fix
+                            && ui::button(
+                                ui,
+                                Some(ui::WAND),
+                                &fix.label,
+                                self.pending.is_none(),
+                                false,
+                            )
                             .clicked()
-                    {
-                        repair = Some(fix.clone());
-                    }
-                    ui.separator();
+                        {
+                            repair = Some(fix.clone());
+                        }
+                    });
+                    ui.add_space(6.0);
                 }
             });
         if let Some(fix) = repair {
@@ -1342,42 +1878,116 @@ impl Manager {
     }
 
     fn bulk_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        page_intro(
+        ui::page_header(
             ui,
+            ui::WAND,
             "BULK AUTOCOMPLETE",
             "Bulk autocomplete",
             "Only certain matches fill empty information and missing covers. Existing data is kept, and matches that need review are left for you.",
         );
         if self.library.is_none() {
-            ui.label("Open a USB library first.");
+            ui::empty_state(
+                ui,
+                ui::WAND,
+                "Open a USB library first.",
+                "Choose the LPSX stick folder to autocomplete its games.",
+            );
             return;
         }
-        if ui
-            .add_enabled(
-                self.pending.is_none(),
-                egui::Button::new("Autocomplete games"),
-            )
-            .clicked()
+        if ui::button(
+            ui,
+            Some(ui::WAND),
+            "Autocomplete games",
+            self.pending.is_none(),
+            false,
+        )
+        .clicked()
         {
             self.run_autocomplete(ctx);
         }
         let Some(outcomes) = self.bulk.clone() else {
             return;
         };
-        ui.separator();
-        egui::ScrollArea::vertical().id_salt("bulk").show(ui, |ui| {
-            for outcome in &outcomes {
-                ui.label(RichText::new(&outcome.title).strong());
-                if !outcome.filled.is_empty() {
-                    ui.label(format!("Filled: {}", outcome.filled.join(", ")));
+        ui.add_space(10.0);
+        if outcomes.is_empty() {
+            ui::empty_state(
+                ui,
+                ui::CIRCLE_INFO,
+                "No games to autocomplete.",
+                "Open a platform with games first.",
+            );
+            return;
+        }
+        ui.label(
+            RichText::new(format!("{} games checked", outcomes.len()))
+                .size(14.0)
+                .color(theme::TEXT_2),
+        );
+        ui.add_space(6.0);
+        const ROW_HEIGHT: f32 = 88.0;
+        ui.spacing_mut().item_spacing.y = 10.0;
+        egui::ScrollArea::vertical()
+            .id_salt("bulk")
+            .auto_shrink([false, false])
+            .show_rows(ui, ROW_HEIGHT, outcomes.len(), |ui, range| {
+                for row in range {
+                    let outcome = &outcomes[row];
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), ROW_HEIGHT),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui::inset_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&outcome.title)
+                                            .family(theme::medium())
+                                            .color(theme::TEXT),
+                                    )
+                                    .truncate(),
+                                );
+                                if !outcome.filled.is_empty() {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "Filled: {}",
+                                                outcome.filled.join(", ")
+                                            ))
+                                            .size(13.0)
+                                            .color(theme::OK),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+                                let note = if outcome.needs_review {
+                                    if outcome.note.trim().is_empty() {
+                                        "Needs review".to_owned()
+                                    } else {
+                                        format!("Needs review · {}", outcome.note)
+                                    }
+                                } else {
+                                    outcome.note.clone()
+                                };
+                                if !note.trim().is_empty() {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(note).size(13.0).color(
+                                            if outcome.needs_review {
+                                                theme::WARNING
+                                            } else {
+                                                theme::TEXT_3
+                                            },
+                                        ))
+                                        .truncate(),
+                                    );
+                                }
+                            });
+                        },
+                    );
                 }
-                ui.label(&outcome.note);
-                if outcome.needs_review {
-                    ui.small("Needs review");
-                }
-                ui.separator();
-            }
-        });
+            });
     }
 
     fn run_backup(&mut self, ctx: &Context, destination: PathBuf, include_games: bool) {
@@ -1397,32 +2007,49 @@ impl Manager {
     }
 
     fn backup_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        page_intro(
+        ui::page_header(
             ui,
+            ui::BOX_ARCHIVE,
             "BACKUP",
             "Backup",
             "Copy the USB stick to a folder on this computer. The stick is only read; every backup file is verified after it is written.",
         );
         if self.library.is_none() {
-            ui.label("Open a USB library first.");
+            ui::empty_state(
+                ui,
+                ui::BOX_ARCHIVE,
+                "Open a USB library first.",
+                "Choose the LPSX stick folder to back it up.",
+            );
             return;
         }
-        ui.checkbox(&mut self.backup_include_games, "Include game images");
-        if ui
-            .add_enabled(
+        ui::card_frame().show(ui, |ui| {
+            ui.set_max_width(620.0);
+            ui.checkbox(&mut self.backup_include_games, "Include game images");
+            ui.add_space(8.0);
+            if ui::button(
+                ui,
+                Some(ui::BOX_ARCHIVE),
+                "Choose backup folder and copy",
                 self.pending.is_none(),
-                egui::Button::new("Choose backup folder and copy"),
+                true,
             )
             .clicked()
-            && let Some(destination) = rfd::FileDialog::new()
-                .set_title("Choose the backup folder")
-                .pick_folder()
-        {
-            self.run_backup(ctx, destination, self.backup_include_games);
-        }
+                && let Some(destination) = rfd::FileDialog::new()
+                    .set_title("Choose the backup folder")
+                    .pick_folder()
+            {
+                self.run_backup(ctx, destination, self.backup_include_games);
+            }
+        });
         if let Some(result) = &self.backup_result {
-            ui.separator();
-            ui.label(result);
+            ui.add_space(12.0);
+            ui::inset_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui::icon(ui, ui::CHECK, 15.0, theme::OK);
+                    ui.label(RichText::new(result).color(theme::TEXT_2));
+                });
+            });
         }
     }
 
@@ -1458,22 +2085,30 @@ impl Manager {
     }
 
     fn migrate_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        page_intro(
+        ui::page_header(
             ui,
+            ui::RIGHT_TO_BRACKET,
             "MIGRATE",
             "Migrate from another frontend",
             "Project Eris, BleemSync, AutoBleem and RetroBoot games can be copied into LPSX. The plan only reads; applying it never overwrites an existing destination and makes a backup first.",
         );
         if self.library.is_none() {
-            ui.label("Open a USB library first.");
+            ui::empty_state(
+                ui,
+                ui::RIGHT_TO_BRACKET,
+                "Open a USB library first.",
+                "Choose the LPSX stick folder to inspect it for another frontend.",
+            );
             return;
         }
-        if ui
-            .add_enabled(
-                self.pending.is_none(),
-                egui::Button::new("Build migration plan"),
-            )
-            .clicked()
+        if ui::button(
+            ui,
+            Some(ui::RIGHT_TO_BRACKET),
+            "Build migration plan",
+            self.pending.is_none(),
+            false,
+        )
+        .clicked()
         {
             self.run_migration_plan(ctx);
         }
@@ -1481,61 +2116,117 @@ impl Manager {
             return;
         };
         if plan.frontends.is_empty() {
-            ui.label("No supported frontend was found on this stick.");
+            ui.add_space(12.0);
+            ui::empty_state(
+                ui,
+                ui::CIRCLE_INFO,
+                "No supported frontend was found on this stick.",
+                "Project Eris, BleemSync, AutoBleem and RetroBoot are detected from their files.",
+            );
             return;
         }
-        ui.separator();
-        for detection in &plan.frontends {
-            ui.label(format!(
-                "{}{}",
-                detection.frontend.name(),
-                detection
-                    .version
-                    .as_ref()
-                    .map(|version| format!(" · {version}"))
-                    .unwrap_or_default()
-            ));
-        }
-        ui.label(plan.summarize());
+        ui.add_space(12.0);
+        ui::inset_frame().show(ui, |ui| {
+            for detection in &plan.frontends {
+                ui.horizontal(|ui| {
+                    ui::icon(ui, ui::RIGHT_TO_BRACKET, 14.0, theme::ACCENT);
+                    ui.label(
+                        RichText::new(detection.frontend.name())
+                            .family(theme::medium())
+                            .color(theme::TEXT),
+                    );
+                    if let Some(version) = &detection.version {
+                        ui.label(RichText::new(version).size(13.0).color(theme::TEXT_3));
+                    }
+                });
+            }
+        });
+        ui.add_space(8.0);
+        ui.label(RichText::new(plan.summarize()).color(theme::TEXT_2));
         let candidates = plan
             .items
             .iter()
             .filter(|item| item.action != migrate::Action::Skip)
             .count();
         if candidates == 0 {
-            ui.label("There is nothing to migrate.");
+            ui.add_space(10.0);
+            ui::empty_state(
+                ui,
+                ui::CIRCLE_INFO,
+                "There is nothing to migrate.",
+                "The detected frontend has no content that can be carried into LPSX.",
+            );
             return;
         }
-        if ui
-            .add_enabled(
-                self.pending.is_none(),
-                egui::Button::new("Choose backup folder and migrate"),
-            )
-            .clicked()
+        ui.add_space(8.0);
+        if ui::button(
+            ui,
+            Some(ui::RIGHT_TO_BRACKET),
+            "Choose backup folder and migrate",
+            self.pending.is_none(),
+            true,
+        )
+        .clicked()
             && let Some(destination) = rfd::FileDialog::new()
                 .set_title("Choose the backup folder")
                 .pick_folder()
         {
             self.apply_migration(ctx, destination, plan.clone());
         }
-        ui.separator();
+        ui.add_space(8.0);
+        const ROW_HEIGHT: f32 = 74.0;
+        ui.spacing_mut().item_spacing.y = 10.0;
         egui::ScrollArea::vertical()
             .id_salt("migration")
-            .show(ui, |ui| {
-                for item in &plan.items {
-                    ui.label(format!(
-                        "{} · {} · {}",
-                        item.action.label(),
-                        item.kind.label(),
-                        item.label
-                    ));
-                    if let Some(destination) = &item.dest {
-                        ui.small(destination.display().to_string());
-                    }
-                    if let Some(reason) = &item.reason {
-                        ui.small(format!("Skipped: {reason}"));
-                    }
-                    ui.separator();
+            .auto_shrink([false, false])
+            .show_rows(ui, ROW_HEIGHT, plan.items.len(), |ui, range| {
+                for row in range {
+                    let item = &plan.items[row];
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), ROW_HEIGHT),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui::inset_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                let color = match item.action {
+                                    migrate::Action::Copy => theme::OK,
+                                    migrate::Action::Convert => theme::ACCENT,
+                                    migrate::Action::Skip => theme::TEXT_3,
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "{} · {} · {}",
+                                            item.action.label(),
+                                            item.kind.label(),
+                                            item.label
+                                        ))
+                                        .family(theme::medium())
+                                        .color(color),
+                                    )
+                                    .truncate(),
+                                );
+                                let detail = if let Some(reason) = &item.reason {
+                                    format!("Skipped: {reason}")
+                                } else if let Some(destination) = &item.dest {
+                                    destination.display().to_string()
+                                } else {
+                                    String::new()
+                                };
+                                if !detail.is_empty() {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(detail).size(12.5).color(theme::TEXT_3),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+                            });
+                        },
+                    );
                 }
             });
     }
@@ -1633,104 +2324,268 @@ impl Manager {
     }
 
     fn music_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        page_intro(
+        ui::page_header(
             ui,
+            ui::MUSIC,
             "MUSIC",
             "Music",
             "Find scenes with original music for the games on the stick. Existing music.ogg or music.wav files are never replaced.",
         );
         if self.library.is_none() {
-            ui.label("Open a USB library first.");
+            ui::empty_state(
+                ui,
+                ui::MUSIC,
+                "Open a USB library first.",
+                "Choose the LPSX stick folder to find music for its games.",
+            );
             return;
         }
-        if ui
-            .add_enabled(self.pending.is_none(), egui::Button::new("Search music"))
-            .clicked()
+        if ui::button(
+            ui,
+            Some(ui::MUSIC),
+            "Search music",
+            self.pending.is_none(),
+            false,
+        )
+        .clicked()
         {
             self.run_music(ctx);
         }
         let Some(rows) = self.music_rows.clone() else {
             return;
         };
-        ui.separator();
+        ui.add_space(10.0);
+        if rows.is_empty() {
+            ui::empty_state(
+                ui,
+                ui::MUSIC,
+                "No games to check.",
+                "Open a platform with games first.",
+            );
+            return;
+        }
+        let available = rows
+            .iter()
+            .filter(|row| row.status == music::Status::Available)
+            .count();
+        let on_stick = rows
+            .iter()
+            .filter(|row| row.status == music::Status::OnStick)
+            .count();
+        let not_found = rows
+            .iter()
+            .filter(|row| row.status == music::Status::None)
+            .count();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+            for (filter, count) in [
+                (MusicFilter::All, rows.len()),
+                (MusicFilter::Available, available),
+                (MusicFilter::OnStick, on_stick),
+                (MusicFilter::None, not_found),
+            ] {
+                if filter != MusicFilter::All && count == 0 {
+                    continue;
+                }
+                if ui::chip(ui, filter.label(), count, self.music_filter == filter).clicked() {
+                    self.music_filter = filter;
+                }
+            }
+        });
+        let visible = rows
+            .iter()
+            .filter(|row| self.music_filter.matches(row.status))
+            .collect::<Vec<_>>();
+        if visible.is_empty() {
+            ui.add_space(8.0);
+            ui::empty_state(
+                ui,
+                ui::MUSIC,
+                "No games in this filter.",
+                "Try another status filter.",
+            );
+            return;
+        }
         let mut install_scene = None;
         let mut install_disc = None;
         let mut install_xa = None;
         let mut install_sequence = None;
         let mut import = None;
+        let pending = self.pending.is_none();
+        let content_width = (ui.available_width() - 18.0).max(260.0);
+        let row_height = if content_width >= 560.0 { 122.0 } else { 190.0 };
+        ui.spacing_mut().item_spacing.y = 10.0;
         egui::ScrollArea::vertical()
             .id_salt("music")
-            .show(ui, |ui| {
-                for row in &rows {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&row.title).strong());
-                        ui.small(row.status.label());
-                    });
-                    if let Some(local) = &row.local {
-                        ui.small(format!("On stick: {}", local.display()));
-                    }
-                    if let Some(track) = disc_audio::default_track(&row.tracks) {
-                        ui.small(format!(
-                            "From your disc · track {} ({:.0} s)",
-                            track.number, track.seconds
-                        ));
-                        if row.status == music::Status::Available
-                            && ui.button("Install disc track").clicked()
-                        {
-                            install_disc = Some((row.key.clone(), track.clone()));
-                        }
-                    }
-                    if let Some((file, stream)) = &row.xa {
-                        ui.small(format!(
-                            "From your disc (XA) · {} ({:.0} s)",
-                            file.name, stream.seconds
-                        ));
-                        if row.status == music::Status::Available
-                            && ui.button("Install XA audio").clicked()
-                        {
-                            install_xa = Some((row.key.clone(), file.clone(), stream.clone()));
-                        }
-                    }
-                    if let Some(sequence) = &row.sequence {
-                        ui.small(format!(
-                            "From your disc (sequence) · {:.0} s · {} tracks",
-                            sequence.seconds, sequence.tracks
-                        ));
-                        if row.status == music::Status::Available
-                            && ui.button("Install sequenced music").clicked()
-                        {
-                            install_sequence = Some((row.key.clone(), sequence.clone()));
-                        }
-                    }
-                    if let Some(scene) = &row.scene {
-                        ui.small(format!(
-                            "{} · {}{}",
-                            scene.name,
-                            scene.license,
-                            row.matched_by
-                                .map(|by| format!(" · matched by {by}"))
-                                .unwrap_or_default()
-                        ));
-                        if row.status == music::Status::Available
-                            && ui.button("Install scene music").clicked()
-                        {
-                            install_scene = Some((row.key.clone(), scene.clone()));
-                        }
-                    }
-                    if ui.button("Use my file…").clicked()
-                        && let Some(source) = rfd::FileDialog::new()
-                            .add_filter(
-                                "Audio",
-                                &[
-                                    "ogg", "wav", "mp3", "m4a", "aac", "flac", "aiff", "aif",
-                                    "opus",
-                                ],
-                            )
-                            .pick_file()
-                    {
-                        import = Some((row.key.clone(), source));
-                    }
-                    ui.separator();
+            .auto_shrink([false, false])
+            .show_rows(ui, row_height, visible.len(), |ui, range| {
+                for index in range {
+                    let row = visible[index];
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), row_height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui::inset_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.set_min_height(row_height - 28.0);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                let status_color = match row.status {
+                                    music::Status::OnStick => theme::OK,
+                                    music::Status::Available => theme::ACCENT,
+                                    music::Status::None => theme::TEXT_3,
+                                };
+                                let title_width = (ui.available_width() - 100.0).max(80.0);
+                                ui.horizontal(|ui| {
+                                    ui.scope(|ui| {
+                                        ui.set_max_width(title_width);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&row.title)
+                                                    .family(theme::medium())
+                                                    .color(theme::TEXT),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                    ui.label(
+                                        RichText::new(row.status.label())
+                                            .size(13.0)
+                                            .color(status_color),
+                                    );
+                                });
+                                let mut lines = Vec::new();
+                                if let Some(local) = &row.local {
+                                    lines.push(format!("On stick: {}", local.display()));
+                                }
+                                if let Some(track) = disc_audio::default_track(&row.tracks) {
+                                    lines.push(format!(
+                                        "From your disc · track {} ({:.0} s)",
+                                        track.number, track.seconds
+                                    ));
+                                }
+                                if let Some((file, stream)) = &row.xa {
+                                    lines.push(format!(
+                                        "From your disc (XA) · {} ({:.0} s)",
+                                        file.name, stream.seconds
+                                    ));
+                                }
+                                if let Some(sequence) = &row.sequence {
+                                    lines.push(format!(
+                                        "From your disc (sequence) · {:.0} s · {} tracks",
+                                        sequence.seconds, sequence.tracks
+                                    ));
+                                }
+                                if let Some(scene) = &row.scene {
+                                    lines.push(format!(
+                                        "{} · {}{}",
+                                        scene.name,
+                                        scene.license,
+                                        row.matched_by
+                                            .map(|by| format!(" · matched by {by}"))
+                                            .unwrap_or_default()
+                                    ));
+                                }
+                                let no_music = lines.is_empty();
+                                if no_music {
+                                    lines.push(
+                                        "No music found in the catalogue: use your own file."
+                                            .to_owned(),
+                                    );
+                                }
+                                for line in &lines {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(line).size(12.5).color(
+                                            if no_music {
+                                                theme::TEXT_3
+                                            } else {
+                                                theme::TEXT_2
+                                            },
+                                        ))
+                                        .truncate(),
+                                    );
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                                    if let Some(track) = disc_audio::default_track(&row.tracks)
+                                        && row.status == music::Status::Available
+                                        && ui::small_button(
+                                            ui,
+                                            Some(ui::COMPACT_DISC),
+                                            "Install disc track",
+                                            pending,
+                                        )
+                                        .clicked()
+                                    {
+                                        install_disc = Some((row.key.clone(), track.clone()));
+                                    }
+                                    if let Some((file, stream)) = &row.xa
+                                        && row.status == music::Status::Available
+                                        && ui::small_button(
+                                            ui,
+                                            Some(ui::MUSIC),
+                                            "Install XA audio",
+                                            pending,
+                                        )
+                                        .clicked()
+                                    {
+                                        install_xa =
+                                            Some((row.key.clone(), file.clone(), stream.clone()));
+                                    }
+                                    if let Some(sequence) = &row.sequence
+                                        && row.status == music::Status::Available
+                                        && ui::small_button(
+                                            ui,
+                                            Some(ui::MUSIC),
+                                            "Install sequenced music",
+                                            pending,
+                                        )
+                                        .clicked()
+                                    {
+                                        install_sequence =
+                                            Some((row.key.clone(), sequence.clone()));
+                                    }
+                                    if let Some(scene) = &row.scene
+                                        && row.status == music::Status::Available
+                                        && ui::small_button(
+                                            ui,
+                                            Some(ui::DOWNLOAD),
+                                            "Install scene music",
+                                            pending,
+                                        )
+                                        .clicked()
+                                    {
+                                        install_scene = Some((row.key.clone(), scene.clone()));
+                                    }
+                                    let file_label = if row.status == music::Status::OnStick {
+                                        "Replace"
+                                    } else {
+                                        "Use my file…"
+                                    };
+                                    if ui::small_button(
+                                        ui,
+                                        Some(ui::FOLDER_OPEN),
+                                        file_label,
+                                        pending,
+                                    )
+                                    .clicked()
+                                        && let Some(source) = rfd::FileDialog::new()
+                                            .add_filter(
+                                                "Audio",
+                                                &[
+                                                    "ogg", "wav", "mp3", "m4a", "aac", "flac",
+                                                    "aiff", "aif", "opus",
+                                                ],
+                                            )
+                                            .pick_file()
+                                    {
+                                        import = Some((row.key.clone(), source));
+                                    }
+                                });
+                            });
+                        },
+                    );
                 }
             });
         if let Some((key, source)) = import
@@ -1811,13 +2666,6 @@ fn initial_fields(result: &services::SearchResult) -> [bool; 7] {
     selected
 }
 
-fn text_field(ui: &mut egui::Ui, label: &str, value: &mut String) {
-    ui.vertical(|ui| {
-        let caption = ui.label(label);
-        ui.text_edit_singleline(value).labelled_by(caption.id);
-    });
-}
-
 fn decode_art(data: &[u8]) -> Result<DynamicImage, String> {
     if data.len() > MAX_ART_BYTES {
         return Err("The image exceeds 32 MiB.".into());
@@ -1882,6 +2730,7 @@ fn default_title(system: &System, paths: &[PathBuf]) -> String {
 
 impl eframe::App for Manager {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.thumbs.begin_frame(6);
         self.finish(ctx);
         if ctx.input(|input| input.viewport().close_requested()) {
             if self.pending.is_some() {
@@ -1896,10 +2745,10 @@ impl eframe::App for Manager {
                 ui.heading("Unsaved game information");
                 ui.label("Closing the manager will discard these edits.");
                 ui.horizontal(|ui| {
-                    if ui.button("Keep editing").clicked() {
+                    if ui::button(ui, None, "Keep editing", true, false).clicked() {
                         self.confirm_close = false;
                     }
-                    if ui.button("Discard and close").clicked() {
+                    if ui::button(ui, Some(ui::CLOSE), "Discard and close", true, false).clicked() {
                         self.confirm_close = false;
                         self.selected = None;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1916,10 +2765,10 @@ impl eframe::App for Manager {
                     game.metadata.title
                 ));
                 ui.horizontal(|ui| {
-                    if ui.button("Keep game").clicked() {
+                    if ui::button(ui, None, "Keep game", true, false).clicked() {
                         decision = 1;
                     }
-                    if ui.button("Remove game").clicked() {
+                    if ui::danger_button(ui, Some(ui::TRASH), "Remove game", true).clicked() {
                         decision = 2;
                     }
                 });
@@ -1963,5 +2812,115 @@ impl eframe::App for Manager {
                 View::Music => self.music_view(ui, ctx),
                 View::Updates => self.updates(ui, ctx),
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::{Game, Layout, Metadata, Origin, System};
+    use std::path::PathBuf;
+
+    fn game(
+        title: &str,
+        year: &str,
+        publisher: &str,
+        has_cover: bool,
+        has_ini: bool,
+        missing: bool,
+    ) -> Game {
+        Game {
+            key: format!("psx:{title}"),
+            system: "psx".into(),
+            metadata: Metadata {
+                title: title.into(),
+                year: year.into(),
+                publisher: publisher.into(),
+                ..Metadata::default()
+            },
+            cover: has_cover.then(|| PathBuf::from(format!("{title}.png"))),
+            cover_target: None,
+            background: None,
+            media_art: None,
+            logo: None,
+            dir: "games/psx".into(),
+            ini: PathBuf::from(format!("{title}.ini")),
+            has_ini,
+            description: "description.txt".into(),
+            content: Vec::new(),
+            discs: Vec::new(),
+            folder: None,
+            stem: Some(title.into()),
+            exec: None,
+            serial: String::new(),
+            missing_content: missing,
+            native: false,
+            layout: Layout::PlayStation,
+        }
+    }
+
+    fn system(games: Vec<Game>) -> System {
+        System {
+            id: "psx".into(),
+            name: "PlayStation".into(),
+            dir: "games/psx".into(),
+            layout: Layout::PlayStation,
+            extensions: vec!["cue".into()],
+            media_art: "disc".into(),
+            origin: Origin::Lpsx,
+            games,
+        }
+    }
+
+    fn titles<'a>(system: &'a System, indices: &[usize]) -> Vec<&'a str> {
+        indices
+            .iter()
+            .map(|&index| system.games[index].metadata.title.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn filters_and_sorts_large_game_lists_with_counts() {
+        let mut manager = Manager::new(&egui::Context::default());
+        let system = system(vec![
+            game("Zeta", "2001", "Studio B", true, false, false),
+            game("Alpha", "1999", "Studio A", false, false, false),
+            game("Beta", "2000", "Studio C", true, true, false),
+            game("Gamma", "1998", "Studio A", false, true, true),
+        ]);
+        let (mut indices, counts) = manager.visible_indices(&system);
+        assert_eq!(
+            titles(&system, &indices),
+            ["Alpha", "Beta", "Gamma", "Zeta"]
+        );
+        assert_eq!(
+            (counts.all, counts.cover, counts.info, counts.disc),
+            (4, 2, 2, 1)
+        );
+
+        manager.sort = SortBy::Year;
+        indices = manager.visible_indices(&system).0;
+        assert_eq!(
+            titles(&system, &indices),
+            ["Gamma", "Alpha", "Beta", "Zeta"]
+        );
+
+        manager.sort = SortBy::Title;
+        manager.gap_filter = GapFilter::Cover;
+        indices = manager.visible_indices(&system).0;
+        assert_eq!(titles(&system, &indices), ["Alpha", "Gamma"]);
+
+        manager.gap_filter = GapFilter::All;
+        manager.sort = SortBy::Publisher;
+        manager.filter = "studio".into();
+        indices = manager.visible_indices(&system).0;
+        assert_eq!(
+            titles(&system, &indices),
+            ["Alpha", "Gamma", "Zeta", "Beta"]
+        );
+
+        manager.filter = "nothing".into();
+        indices = manager.visible_indices(&system).0;
+        assert!(indices.is_empty());
     }
 }
