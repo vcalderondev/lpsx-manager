@@ -646,30 +646,6 @@ pub fn progress(ui: &mut Ui, fraction: f32, color: Color32) -> Response {
     response
 }
 
-fn gradient_mesh(rect: Rect, tl: Color32, tr: Color32, bl: Color32, br: Color32) -> egui::Mesh {
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), tl);
-    mesh.colored_vertex(rect.right_top(), tr);
-    mesh.colored_vertex(rect.left_bottom(), bl);
-    mesh.colored_vertex(rect.right_bottom(), br);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 3, 2);
-    mesh
-}
-
-/// The native manager's quiet night-glass canvas: a navy gradient that gives
-/// glass surfaces and cover art something with depth to sit on, without a
-/// photographic backdrop competing with the library.
-pub fn paint_canvas(ui: &Ui, rect: Rect) {
-    ui.painter().add(egui::Shape::mesh(gradient_mesh(
-        rect,
-        Color32::from_rgb(8, 15, 28),
-        Color32::from_rgb(9, 21, 41),
-        theme::BG,
-        Color32::from_rgb(5, 10, 19),
-    )));
-}
-
 pub fn game_card(ui: &mut Ui, card: GameCard<'_>) -> Response {
     let width = card.width;
     let height = game_card_height(width);

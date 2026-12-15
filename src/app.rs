@@ -1397,13 +1397,11 @@ impl Manager {
             .width_range(300.0..=470.0)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BG)
+                    .fill(theme::SURFACE)
                     .stroke(egui::Stroke::new(1.0_f32, theme::GLASS_EDGE))
                     .inner_margin(egui::Margin::symmetric(18, 18)),
             )
             .show(ctx, |ui| {
-                let full = ui.max_rect().expand2(egui::vec2(18.0, 18.0));
-                ui::paint_canvas(ui, full);
                 egui::ScrollArea::vertical()
                     .id_salt(&game.key)
                     .show(ui, |ui| {
@@ -3334,7 +3332,6 @@ impl eframe::App for Manager {
             .frame(egui::Frame::new().fill(theme::BG))
             .show(ctx, |ui| {
                 let full = ui.max_rect();
-                ui::paint_canvas(ui, full);
                 let content = full.shrink2(egui::vec2(32.0, 24.0));
                 ui.scope_builder(
                     egui::UiBuilder::new()
