@@ -18,7 +18,9 @@ console's shelf; the selected game uses the same art in the editor.
 The interface is assembled from shared [`src/ui.rs`](src/ui.rs) components so
 every screen uses the same buttons, pills, tabs, chips, cards and headers. The
 sidebar has a scrollable body and a footer pinned to the bottom with lpsx.dev, a
-PayPal Donate button and vcalderon.dev.
+PayPal Donate button and vcalderon.dev. The sidebar has two destinations:
+**Library**, the home for browsing and editing games, and **Tools**, a single hub
+for Library check, Bulk autocomplete, Backup, Migrate and Update LPSX.
 
 ```sh
 cargo run --locked

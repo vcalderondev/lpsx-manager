@@ -17,6 +17,7 @@ const MAX_ART_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Library,
+    Tools,
     Check,
     Bulk,
     Backup,
@@ -763,13 +764,13 @@ impl Manager {
                                 ui.add_space(18.0);
                                 for (view, code, label) in [
                                     (View::Library, ui::GAMEPAD, "Library"),
-                                    (View::Check, ui::STETHOSCOPE, "Library check"),
-                                    (View::Bulk, ui::WAND, "Bulk autocomplete"),
-                                    (View::Backup, ui::BOX_ARCHIVE, "Backup"),
-                                    (View::Migrate, ui::RIGHT_TO_BRACKET, "Migrate"),
-                                    (View::Updates, ui::CLOUD_ARROW_DOWN, "Update LPSX"),
+                                    (View::Tools, ui::TOOLS, "Tools"),
                                 ] {
-                                    let selected = self.view == view;
+                                    let selected = if view == View::Library {
+                                        self.view == View::Library
+                                    } else {
+                                        self.view != View::Library
+                                    };
                                     if ui::nav_item(ui, code, label, selected).clicked() {
                                         self.view = view;
                                     }
@@ -936,6 +937,103 @@ impl Manager {
         (indices, counts)
     }
 
+    fn tools_view(&mut self, ui: &mut egui::Ui) {
+        ui::page_header(
+            ui,
+            ui::TOOLS,
+            "TOOLS",
+            "Tools",
+            "The housekeeping tasks for your stick. They stay out of the way until you need them.",
+        );
+        let tools = [
+            (
+                View::Check,
+                ui::STETHOSCOPE,
+                "Library check",
+                "Find missing files, broken paths and disc problems. Repair each finding in place.",
+            ),
+            (
+                View::Bulk,
+                ui::WAND,
+                "Bulk autocomplete",
+                "Fill empty info and covers in bulk. Only confident matches apply.",
+            ),
+            (
+                View::Backup,
+                ui::BOX_ARCHIVE,
+                "Backup",
+                "Copy the stick to a folder on this computer and verify every file.",
+            ),
+            (
+                View::Migrate,
+                ui::RIGHT_TO_BRACKET,
+                "Migrate",
+                "Bring games and saves from Eris, BleemSync, AutoBleem or RetroBoot.",
+            ),
+            (
+                View::Updates,
+                ui::CLOUD_ARROW_DOWN,
+                "Update LPSX",
+                "Check and install the latest LPSX release without losing saves, settings or games.",
+            ),
+        ];
+        let gap = 16.0;
+        let card_width = 300.0;
+        let columns = (((ui.available_width() + gap) / (card_width + gap)).floor() as usize).max(1);
+        let mut next = None;
+        egui::ScrollArea::vertical()
+            .id_salt("tools")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for row in tools.chunks(columns) {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for &(view, code, title, text) in row {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(card_width, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui::card_frame().show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.set_min_height(185.0);
+                                        ui.vertical(|ui| {
+                                            ui::icon(ui, code, 18.0, theme::ACCENT);
+                                            ui.add_space(8.0);
+                                            ui.label(
+                                                RichText::new(title)
+                                                    .family(theme::semibold())
+                                                    .size(20.0)
+                                                    .color(theme::TEXT),
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(text).size(14.0).color(theme::TEXT_2),
+                                            );
+                                            ui.add_space(12.0);
+                                            if ui::small_button(
+                                                ui,
+                                                None,
+                                                "Open",
+                                                self.pending.is_none(),
+                                            )
+                                            .clicked()
+                                            {
+                                                next = Some(view);
+                                            }
+                                        });
+                                    });
+                                },
+                            );
+                        }
+                    });
+                    ui.add_space(gap);
+                }
+            });
+        if let Some(view) = next {
+            self.view = view;
+        }
+    }
+
     fn library_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         let Some(library) = self.library.clone() else {
             ui::page_header(
@@ -1014,10 +1112,9 @@ impl Manager {
         };
         let mut reload = false;
         let mut close = false;
-        let mut go_updates = false;
         let pending_actions = self.pending.is_none();
         if ui.available_width() < 620.0 {
-            go_updates = library_summary(ui, &library);
+            library_summary(ui, &library);
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui::button(ui, Some(ui::ROTATE_RIGHT), "Reload", pending_actions, false)
@@ -1031,7 +1128,7 @@ impl Manager {
             });
         } else {
             ui.horizontal(|ui| {
-                go_updates = library_summary(ui, &library);
+                library_summary(ui, &library);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui::button(ui, Some(ui::CLOSE), "Close", pending_actions, false).clicked() {
                         close = true;
@@ -1046,10 +1143,6 @@ impl Manager {
             });
         }
         ui.add_space(6.0);
-        if go_updates {
-            self.view = View::Updates;
-            return;
-        }
         if close {
             self.close_library(ctx);
             return;
@@ -1143,7 +1236,6 @@ impl Manager {
             "Add game"
         };
         let mut add_system = None;
-        let mut go_bulk = false;
         if ui.available_width() >= 820.0 {
             ui.horizontal(|ui| {
                 let search_width = (ui.available_width() - 390.0).clamp(220.0, 440.0);
@@ -1168,18 +1260,6 @@ impl Manager {
                     .clicked()
                     {
                         add_system = Some(active.clone());
-                    }
-                    ui.add_space(4.0);
-                    if ui::button(
-                        ui,
-                        Some(ui::WAND),
-                        "Auto-fill",
-                        self.pending.is_none(),
-                        false,
-                    )
-                    .clicked()
-                    {
-                        go_bulk = true;
                     }
                 });
             });
@@ -1209,25 +1289,10 @@ impl Manager {
                             ui.selectable_value(&mut self.sort, sort, sort.label());
                         }
                     });
-                if ui::button(
-                    ui,
-                    Some(ui::WAND),
-                    "Auto-fill",
-                    self.pending.is_none(),
-                    false,
-                )
-                .clicked()
-                {
-                    go_bulk = true;
-                }
             });
         }
         if let Some(system) = add_system {
             self.add_game(ctx, system);
-            return;
-        }
-        if go_bulk {
-            self.view = View::Bulk;
             return;
         }
 
@@ -3142,8 +3207,7 @@ fn initial_fields(result: &services::SearchResult) -> [bool; 7] {
     selected
 }
 
-fn library_summary(ui: &mut egui::Ui, library: &Library) -> bool {
-    let mut go_updates = false;
+fn library_summary(ui: &mut egui::Ui, library: &Library) {
     let root_name = library
         .root
         .file_name()
@@ -3200,18 +3264,8 @@ fn library_summary(ui: &mut egui::Ui, library: &Library) -> bool {
                         .color(theme::TEXT_2),
                 );
             }
-            if library.has_lpsx {
-                ui.label(RichText::new("·").size(14.0).color(theme::TEXT_3));
-                if ui
-                    .link(RichText::new("check for updates").size(14.0))
-                    .clicked()
-                {
-                    go_updates = true;
-                }
-            }
         });
     });
-    go_updates
 }
 
 fn read_image(path: &Path) -> Result<Vec<u8>, String> {
@@ -3341,6 +3395,7 @@ impl eframe::App for Manager {
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                     |ui| match self.view {
                         View::Library => self.library_view(ui, ctx),
+                        View::Tools => self.tools_view(ui),
                         View::Check => self.check_view(ui, ctx),
                         View::Bulk => self.bulk_view(ui, ctx),
                         View::Backup => self.backup_view(ui, ctx),

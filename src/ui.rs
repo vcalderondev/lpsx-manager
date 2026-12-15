@@ -38,6 +38,7 @@ pub const SAVE: &str = "\u{f0c7}";
 pub const COPY: &str = "\u{f0c5}";
 pub const TERMINAL: &str = "\u{f120}";
 pub const HEART: &str = "\u{f004}";
+pub const TOOLS: &str = "\u{f085}";
 
 pub struct GameCard<'a> {
     pub width: f32,
