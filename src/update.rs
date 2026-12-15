@@ -4,7 +4,7 @@
 
 use crate::{
     library::Library,
-    services::{self, Release},
+    services::{self, Release, ReleaseManifest},
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -51,21 +51,17 @@ fn manifest_path(path: &str) -> Result<String, String> {
     services::manifest_path(path).map_err(|error| error.to_string())
 }
 
-/// Apply the release to the selected stick. Returns a short summary for the UI.
-pub fn apply_update(
-    library: &Library,
-    release: &Release,
-    mut on_progress: impl FnMut(u64, u64),
-) -> Result<String, String> {
-    let manifest = services::fetch_manifest(release)
-        .map_err(|error| error.to_string())?
-        .ok_or("This release has no manifest, so it cannot be installed safely.")?;
-    let previous = library
-        .read_file(Path::new(MANIFEST_PATH))
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| services::parse_manifest(&text).ok());
+fn previous_manifest(library: &Library) -> Option<ReleaseManifest> {
+    let bytes = library.read_file(Path::new(MANIFEST_PATH)).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    services::parse_manifest(&text).ok()
+}
 
+fn plan_changes(
+    library: &Library,
+    manifest: &ReleaseManifest,
+    previous: Option<&ReleaseManifest>,
+) -> Result<(Vec<Planned>, Vec<String>), String> {
     let mut writes = Vec::new();
     let mut deletes = Vec::new();
     let files = manifest
@@ -90,9 +86,7 @@ pub fn apply_update(
         } else if is_preserved(path) {
             None
         } else {
-            let old = previous
-                .as_ref()
-                .and_then(|previous| previous.files.get(path));
+            let old = previous.and_then(|previous| previous.files.get(path));
             let unchanged = old.is_some_and(|old| old.sha256 == file.sha256);
             if unchanged && size == Some(file.size) {
                 None
@@ -119,8 +113,7 @@ pub fn apply_update(
             });
         }
     }
-
-    if let Some(previous) = &previous {
+    if let Some(previous) = previous {
         for old in previous.files.keys() {
             if manifest.files.contains_key(old)
                 || old.as_str() == MANIFEST_PATH
@@ -135,38 +128,21 @@ pub fn apply_update(
             }
         }
     }
+    Ok((writes, deletes))
+}
 
-    // A release may add folders that the stick does not have yet.
-    for directory in &manifest.directories {
-        if directory.starts_with("lpsx/")
-            || directory == "lpsx"
-            || directory == BOOT_DIR
-            || is_boot(directory)
-            || directory.starts_with("games/")
-        {
-            library.create_dir(Path::new(directory))?;
-        }
-    }
-
+fn apply_planned(
+    library: &Library,
+    manifest: &ReleaseManifest,
+    writes: &[Planned],
+    deletes: &[String],
+    zip_bytes: Option<&[u8]>,
+) -> Result<(u64, u64, u64), String> {
     let mut written = 0_u64;
     let mut new_copies = 0_u64;
     let mut removed = 0_u64;
     if !writes.is_empty() {
-        let asset = release
-            .asset
-            .as_ref()
-            .ok_or("The release has no archive asset.")?;
-        let zip_bytes = services::download_asset(asset, |done, total| on_progress(done, total))
-            .map_err(|error| error.to_string())?;
-        let expected = release
-            .sha256
-            .as_deref()
-            .ok_or("This release has no SHA256SUMS entry for its archive.")?;
-        if !sha256(&zip_bytes).eq_ignore_ascii_case(expected) {
-            return Err(
-                "The release archive does not match SHA256SUMS. Nothing was written.".into(),
-            );
-        }
+        let zip_bytes = zip_bytes.ok_or("The release archive was not downloaded.")?;
         let needed = writes
             .iter()
             .map(|item| (item.path.clone(), item.change))
@@ -224,16 +200,63 @@ pub fn apply_update(
             return Err("The release archive is missing files the manifest lists.".into());
         }
     }
-
-    for path in &deletes {
+    for path in deletes {
         library.remove(Path::new(path), false)?;
         removed += 1;
     }
-
     library.write_verified(
         Path::new(MANIFEST_PATH),
-        services::format_manifest(&manifest).as_bytes(),
+        services::format_manifest(manifest).as_bytes(),
     )?;
+    Ok((written, new_copies, removed))
+}
+
+/// Apply the release to the selected stick. Returns a short summary for the UI.
+pub fn apply_update(
+    library: &Library,
+    release: &Release,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<String, String> {
+    let manifest = services::fetch_manifest(release)
+        .map_err(|error| error.to_string())?
+        .ok_or("This release has no manifest, so it cannot be installed safely.")?;
+    let previous = previous_manifest(library);
+    let (writes, deletes) = plan_changes(library, &manifest, previous.as_ref())?;
+
+    // A release may add folders that the stick does not have yet.
+    for directory in &manifest.directories {
+        if directory.starts_with("lpsx/")
+            || directory == "lpsx"
+            || directory == BOOT_DIR
+            || is_boot(directory)
+            || directory.starts_with("games/")
+        {
+            library.create_dir(Path::new(directory))?;
+        }
+    }
+
+    let zip_bytes = if writes.is_empty() {
+        None
+    } else {
+        let asset = release
+            .asset
+            .as_ref()
+            .ok_or("The release has no archive asset.")?;
+        let zip_bytes = services::download_asset(asset, |done, total| on_progress(done, total))
+            .map_err(|error| error.to_string())?;
+        let expected = release
+            .sha256
+            .as_deref()
+            .ok_or("This release has no SHA256SUMS entry for its archive.")?;
+        if !sha256(&zip_bytes).eq_ignore_ascii_case(expected) {
+            return Err(
+                "The release archive does not match SHA256SUMS. Nothing was written.".into(),
+            );
+        }
+        Some(zip_bytes)
+    };
+    let (written, new_copies, removed) =
+        apply_planned(library, &manifest, &writes, &deletes, zip_bytes.as_deref())?;
 
     Ok(format!(
         "LPSX {}. {written} files written, {new_copies} saved as .new, {removed} removed.",
@@ -244,6 +267,22 @@ pub fn apply_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::ManifestFile;
+    use std::fs;
+    use std::io::Write;
+
+    fn put(root: &Path, file: &str, contents: &[u8]) {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, contents).unwrap();
+    }
+
+    fn entry(contents: &[u8]) -> ManifestFile {
+        ManifestFile {
+            sha256: sha256(contents),
+            size: contents.len() as u64,
+        }
+    }
 
     #[test]
     fn preserves_settings_and_config_when_they_were_edited() {
@@ -252,5 +291,78 @@ mod tests {
         assert!(!is_preserved("lpsx/retroarch/retroarch.cfg"));
         assert!(is_config("lpsx/retroarch/retroarch.cfg"));
         assert!(!is_boot("lpsx/settings.ini"));
+    }
+
+    #[test]
+    fn keeps_user_settings_and_saves_edited_configs_as_new() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        put(root, "lpsx/VERSION", b"LPSX v0.34.0\n");
+        put(root, "lpsx/settings.ini", b"user settings");
+        put(root, "lpsx/retroarch/retroarch.cfg", b"user cfg");
+        put(root, "lpsx/old.txt", b"old");
+        let library = Library::open(root).unwrap();
+
+        let mut previous = ReleaseManifest::default();
+        previous
+            .files
+            .insert("lpsx/retroarch/retroarch.cfg".into(), entry(b"old cfg"));
+        previous.files.insert("lpsx/old.txt".into(), entry(b"old"));
+
+        let mut next = ReleaseManifest::default();
+        next.files
+            .insert("lpsx/settings.ini".into(), entry(b"new settings"));
+        next.files
+            .insert("lpsx/retroarch/retroarch.cfg".into(), entry(b"new cfg"));
+
+        let (writes, deletes) = plan_changes(&library, &next, Some(&previous)).unwrap();
+        assert!(writes.iter().any(|item| {
+            item.path == "lpsx/retroarch/retroarch.cfg" && item.change == Change::NewCopy
+        }));
+        assert!(!writes.iter().any(|item| item.path == "lpsx/settings.ini"));
+        assert_eq!(deletes, vec!["lpsx/old.txt".to_owned()]);
+    }
+
+    fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, data) in files {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn applies_a_verified_archive_and_removes_dropped_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        put(root, "lpsx/VERSION", b"LPSX v0.1.0\n");
+        put(root, "lpsx/old.txt", b"old");
+        let library = Library::open(root).unwrap();
+
+        let mut previous = ReleaseManifest::default();
+        previous.files.insert("lpsx/old.txt".into(), entry(b"old"));
+
+        let mut next = ReleaseManifest::default();
+        next.files
+            .insert("lpsx/VERSION".into(), entry(b"LPSX v0.2.0\n"));
+        next.files.insert("lpsx/new.txt".into(), entry(b"new"));
+        let (writes, deletes) = plan_changes(&library, &next, Some(&previous)).unwrap();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(deletes, vec!["lpsx/old.txt".to_owned()]);
+
+        let archive = zip(&[("lpsx/VERSION", b"LPSX v0.2.0\n"), ("lpsx/new.txt", b"new")]);
+        let (written, copies, removed) =
+            apply_planned(&library, &next, &writes, &deletes, Some(&archive)).unwrap();
+        assert_eq!((written, copies, removed), (2, 0, 1));
+        assert_eq!(
+            fs::read_to_string(root.join("lpsx/VERSION")).unwrap(),
+            "LPSX v0.2.0\n"
+        );
+        assert!(root.join("lpsx/new.txt").is_file());
+        assert!(!root.join("lpsx/old.txt").exists());
+        assert!(root.join("lpsx/MANIFEST").is_file());
     }
 }

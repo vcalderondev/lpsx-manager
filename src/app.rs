@@ -1,5 +1,5 @@
 use crate::{
-    autofill, health,
+    autofill, backup, health,
     images::ArtKind,
     library::{Game, Layout, Library, Metadata, System},
     ops, services,
@@ -22,6 +22,7 @@ enum View {
     Library,
     Check,
     Bulk,
+    Backup,
     Updates,
 }
 
@@ -42,6 +43,7 @@ enum Loaded {
         library: Library,
         outcomes: Vec<autofill::Outcome>,
     },
+    Backup(String),
 }
 
 pub struct Manager {
@@ -66,6 +68,8 @@ pub struct Manager {
     confirm_remove: Option<Game>,
     issues: Option<Vec<health::Issue>>,
     bulk: Option<Vec<autofill::Outcome>>,
+    backup_result: Option<String>,
+    backup_include_games: bool,
 }
 
 impl Manager {
@@ -116,6 +120,8 @@ impl Manager {
             confirm_remove: None,
             issues: None,
             bulk: None,
+            backup_result: None,
+            backup_include_games: false,
         }
     }
 
@@ -248,6 +254,11 @@ impl Manager {
                 self.error = false;
                 self.library = Some(Arc::new(library));
                 self.bulk = Some(outcomes);
+            }
+            Ok(Loaded::Backup(message)) => {
+                self.status = message.clone();
+                self.error = false;
+                self.backup_result = Some(message);
             }
             Err(error) => self.set_error(error),
         }
@@ -434,6 +445,7 @@ impl Manager {
                 ui.selectable_value(&mut self.view, View::Library, "Library");
                 ui.selectable_value(&mut self.view, View::Check, "Library check");
                 ui.selectable_value(&mut self.view, View::Bulk, "Bulk autocomplete");
+                ui.selectable_value(&mut self.view, View::Backup, "Backup");
                 ui.selectable_value(&mut self.view, View::Updates, "Updates");
             });
     }
@@ -1053,6 +1065,48 @@ impl Manager {
             }
         });
     }
+
+    fn run_backup(&mut self, ctx: &Context, destination: PathBuf, include_games: bool) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        self.start(ctx, "Backing up the stick…", move || {
+            let result = backup::backup_stick(&library, &destination, include_games)?;
+            Ok(Loaded::Backup(format!(
+                "Backup written to {}: {} files, {} MiB, {} game images skipped.",
+                result.folder.display(),
+                result.copied,
+                result.bytes / 1024 / 1024,
+                result.skipped
+            )))
+        });
+    }
+
+    fn backup_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
+        ui.heading("Backup");
+        ui.label("Copy the USB stick to a folder on this computer. The stick is only read; every backup file is verified after it is written.");
+        if self.library.is_none() {
+            ui.label("Open a USB library first.");
+            return;
+        }
+        ui.checkbox(&mut self.backup_include_games, "Include game images");
+        if ui
+            .add_enabled(
+                self.pending.is_none(),
+                egui::Button::new("Choose backup folder and copy"),
+            )
+            .clicked()
+            && let Some(destination) = rfd::FileDialog::new()
+                .set_title("Choose the backup folder")
+                .pick_folder()
+        {
+            self.run_backup(ctx, destination, self.backup_include_games);
+        }
+        if let Some(result) = &self.backup_result {
+            ui.separator();
+            ui.label(result);
+        }
+    }
 }
 
 const SEARCH_FIELDS: [&str; 7] = [
@@ -1226,6 +1280,7 @@ impl eframe::App for Manager {
             View::Library => self.library_view(ui, ctx),
             View::Check => self.check_view(ui, ctx),
             View::Bulk => self.bulk_view(ui, ctx),
+            View::Backup => self.backup_view(ui, ctx),
             View::Updates => self.updates(ui, ctx),
         });
     }

@@ -2,6 +2,7 @@
 
 mod app;
 mod autofill;
+mod backup;
 mod eris;
 mod health;
 mod images;
