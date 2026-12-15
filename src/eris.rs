@@ -178,6 +178,7 @@ mod tests {
             logo: None,
             dir: "games/1".into(),
             ini: "games/1/Game.ini".into(),
+            has_ini: true,
             description: "games/1/description.txt".into(),
             content: Vec::new(),
             discs: vec!["SLUS-00001".into()],

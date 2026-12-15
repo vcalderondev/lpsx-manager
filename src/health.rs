@@ -1,7 +1,7 @@
 //! Library check: finds what keeps LPSX from showing or launching a game and proposes
 //! simple, verified steps to repair it.
 
-use crate::library::{Game, Layout, Library, System, checked, decode};
+use crate::library::{Layout, Library, System, checked, decode};
 use std::fs;
 use std::path::{Path, PathBuf};
 

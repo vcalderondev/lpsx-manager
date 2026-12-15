@@ -30,6 +30,7 @@ pub struct Game {
     pub logo: Option<PathBuf>,
     pub dir: PathBuf,
     pub ini: PathBuf,
+    pub has_ini: bool,
     pub description: PathBuf,
     pub content: Vec<PathBuf>,
     pub discs: Vec<String>,
@@ -887,6 +888,7 @@ fn scan_folder(
         logo,
         dir: dir.into(),
         ini: ini.clone(),
+        has_ini: true,
         description,
         content,
         discs,
@@ -916,6 +918,7 @@ fn scan_file(
             .unwrap_or_else(|| dir.join(name))
     };
     let ini = sidecar(format!("{stem}.ini"));
+    let has_ini = files.contains_key(&format!("{stem}.ini").to_lowercase());
     let description = sidecar(format!("{stem}-description.txt"));
     let text = optional_text(root, &ini).unwrap_or_default();
     let mut metadata = read_metadata(&text, optional_text(root, &description));
@@ -961,6 +964,7 @@ fn scan_file(
         logo: find_art(&["-logo.png".into()]),
         dir: dir.into(),
         ini,
+        has_ini,
         description,
         content: vec![path.into()],
         discs: Vec::new(),

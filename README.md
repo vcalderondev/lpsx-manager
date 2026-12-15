@@ -9,7 +9,10 @@ application lives here. The browser administrator and the public API live in
 The interface uses egui with eframe, and Rust handles disk operations and
 communication with the public LPSX services. Cargo builds the app independently
 of the web repository. Its visual language follows the website: black surfaces,
-white type, Outfit, a floating sidebar, rounded pill controls and cover cards.
+white type, Outfit, Font Awesome icons, a floating sidebar, rounded pill
+controls and cover cards. The interface is assembled from shared
+[`src/ui.rs`](src/ui.rs) components so every screen uses the same buttons,
+pills, tabs, chips, cards and headers.
 
 ```sh
 cargo run --locked
@@ -23,6 +26,11 @@ Search by title, serial, or publisher. Choose a game to edit its information,
 select local cover art, or search the online catalog for metadata, covers,
 logos and backgrounds.
 Choose individual fields or **Select all** before copying them into the editor.
+The platform tabs, toolbar and grid are virtualized: the app only paints rows
+that are on screen and loads cover thumbnails for visible cards with a small
+per-frame budget and a bounded cache, so platforms with thousands of games stay
+responsive. Sorting, gap filters and the visible-game cache are shared by the
+library and its editor.
 
 - **Save to USB** writes the edited information while preserving unrelated INI
   entries. Cover writes use PNG and the filename expected by the console.
@@ -57,7 +65,8 @@ Choose individual fields or **Select all** before copying them into the editor.
   rendered with LPSX's synthesizer.
   Existing `music.ogg` and `music.wav` files are never replaced by those
   sources. **Use my file…** imports an Ogg, WAV, MP3, M4A/AAC, FLAC, AIFF or Opus of
-  the user's own for any game and removes the other music format.
+  the user's own for any game and removes the other music format. Music results
+  can be filtered by status and are virtualized as well.
 - **Reload** reads the selected library again. Use **Close** before removing it.
 - **Updates** looks up the latest console release and verifies its manifest when
   a checksum is available. **Install or update on this USB stick** downloads the
@@ -75,6 +84,8 @@ There are no public native builds yet. The previous desktop manager is retired.
 
 - `src/app.rs` contains the native screens and background work.
 - `src/theme.rs` holds the colours, fonts and control styling shared with the web look.
+- `src/ui.rs` holds the reusable buttons, icons, tabs, chips, cards and headers.
+- `src/thumbs.rs` loads visible cover thumbnails lazily and keeps a bounded cache.
 - `src/library.rs` reads the USB layouts and verifies file writes.
 - `src/ops.rs` adds, removes and edits games and their artwork.
 - `src/images.rs` converts artwork to the formats the console reads.
@@ -91,7 +102,7 @@ There are no public native builds yet. The previous desktop manager is retired.
 - `src/synth.rs` renders scene MIDI into the WAV the dashboard plays.
 - `src/update.rs` installs and updates LPSX from published releases.
 - `src/services.rs` retrieves public metadata, covers, and release manifests.
-- `assets/` contains the LPSX mark and Outfit regular, medium, semibold and bold
-  fonts. The font license is kept alongside the fonts.
+- `assets/` contains the LPSX mark, Outfit regular, medium, semibold and bold
+  fonts, Font Awesome Free icon fonts and their licenses.
 
 LPSX Manager is distributed under [GPL-3.0](LICENSE).
