@@ -8,6 +8,7 @@ mod health;
 mod images;
 mod library;
 mod migrate;
+mod music;
 mod ops;
 mod services;
 mod synth;

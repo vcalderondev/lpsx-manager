@@ -331,6 +331,58 @@ struct ReleaseResponse {
     release: Option<Release>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SceneIndex {
+    #[serde(default)]
+    pub scenes: Vec<Scene>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Scene {
+    pub id: String,
+    #[serde(default)]
+    pub version: u32,
+    pub name: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub games: Vec<SceneGame>,
+    #[serde(default)]
+    pub music: bool,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub files: Vec<SceneFile>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SceneGame {
+    pub system: String,
+    pub title: String,
+    #[serde(default)]
+    pub serials: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SceneFile {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+pub fn scenes() -> Result<SceneIndex> {
+    json(service_url("/services/scenes", &[]), 8 * MIB)
+}
+
+pub fn scene_file(scene: &str, path: &str) -> Result<Vec<u8>> {
+    let url = service_url("/services/scenes", &[("scene", scene), ("file", path)]);
+    body(client()?.get(url).send()?, MIB)
+}
+
 pub fn latest_release() -> Result<Option<Release>> {
     let response: ReleaseResponse = json(
         service_url("/services/releases", &[("home", "lpsx")]),

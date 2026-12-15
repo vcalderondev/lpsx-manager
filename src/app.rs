@@ -2,7 +2,7 @@ use crate::{
     autofill, backup, health,
     images::ArtKind,
     library::{Game, Layout, Library, Metadata, System},
-    migrate, ops, services,
+    migrate, music, ops, services,
 };
 use eframe::egui::{self, Color32, Context, FontData, FontDefinitions, FontFamily, RichText};
 use image::{DynamicImage, ImageReader, Limits};
@@ -24,6 +24,7 @@ enum View {
     Bulk,
     Backup,
     Migrate,
+    Music,
     Updates,
 }
 
@@ -46,6 +47,7 @@ enum Loaded {
     },
     Backup(String),
     MigrationPlan(migrate::Plan),
+    Music(Vec<music::Row>),
 }
 
 pub struct Manager {
@@ -73,6 +75,7 @@ pub struct Manager {
     backup_result: Option<String>,
     backup_include_games: bool,
     migration_plan: Option<migrate::Plan>,
+    music_rows: Option<Vec<music::Row>>,
 }
 
 impl Manager {
@@ -126,6 +129,7 @@ impl Manager {
             backup_result: None,
             backup_include_games: false,
             migration_plan: None,
+            music_rows: None,
         }
     }
 
@@ -209,6 +213,7 @@ impl Manager {
                 self.issues = None;
                 self.bulk = None;
                 self.migration_plan = None;
+                self.music_rows = None;
             }
             Ok(Loaded::Search(matches)) => {
                 self.match_index = if matches.results.is_empty() {
@@ -269,6 +274,19 @@ impl Manager {
                 self.status = plan.summarize();
                 self.error = false;
                 self.migration_plan = Some(plan);
+            }
+            Ok(Loaded::Music(rows)) => {
+                let available = rows
+                    .iter()
+                    .filter(|row| row.status == music::Status::Available)
+                    .count();
+                let on_stick = rows
+                    .iter()
+                    .filter(|row| row.status == music::Status::OnStick)
+                    .count();
+                self.status = format!("Music: {on_stick} on the stick, {available} available.",);
+                self.error = false;
+                self.music_rows = Some(rows);
             }
             Err(error) => self.set_error(error),
         }
@@ -457,6 +475,7 @@ impl Manager {
                 ui.selectable_value(&mut self.view, View::Bulk, "Bulk autocomplete");
                 ui.selectable_value(&mut self.view, View::Backup, "Backup");
                 ui.selectable_value(&mut self.view, View::Migrate, "Migrate");
+                ui.selectable_value(&mut self.view, View::Music, "Music");
                 ui.selectable_value(&mut self.view, View::Updates, "Updates");
             });
     }
@@ -1228,6 +1247,91 @@ impl Manager {
                 }
             });
     }
+
+    fn run_music(&mut self, ctx: &Context) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        self.music_rows = None;
+        self.start(ctx, "Reading the scenes index…", move || {
+            let index = services::scenes().map_err(|error| error.to_string())?;
+            Ok(Loaded::Music(music::plan(&library, &index)))
+        });
+    }
+
+    fn install_music(&mut self, ctx: &Context, game: Game, system: System, scene: services::Scene) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let root = library.root.clone();
+        self.start(ctx, "Installing scene music…", move || {
+            let written = music::install_scene(&library, &system, &game, &scene)?;
+            Ok(Loaded::Library {
+                library: Library::open(root)?,
+                selected: Some(game.key),
+                notice: format!("Installed {} scene files.", written.len()),
+            })
+        });
+    }
+
+    fn music_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
+        ui.heading("Music");
+        ui.label("Find scenes with original music for the games on the stick. Existing music.ogg or music.wav files are never replaced.");
+        if self.library.is_none() {
+            ui.label("Open a USB library first.");
+            return;
+        }
+        if ui
+            .add_enabled(self.pending.is_none(), egui::Button::new("Search music"))
+            .clicked()
+        {
+            self.run_music(ctx);
+        }
+        let Some(rows) = self.music_rows.clone() else {
+            return;
+        };
+        ui.separator();
+        let mut install = None;
+        egui::ScrollArea::vertical()
+            .id_salt("music")
+            .show(ui, |ui| {
+                for row in &rows {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&row.title).strong());
+                        ui.small(row.status.label());
+                    });
+                    if let Some(local) = &row.local {
+                        ui.small(format!("On stick: {}", local.display()));
+                    }
+                    if let Some(scene) = &row.scene {
+                        ui.small(format!(
+                            "{} · {}{}",
+                            scene.name,
+                            scene.license,
+                            row.matched_by
+                                .map(|by| format!(" · matched by {by}"))
+                                .unwrap_or_default()
+                        ));
+                        if row.status == music::Status::Available
+                            && ui.button("Install music").clicked()
+                        {
+                            install = Some((row.key.clone(), scene.clone()));
+                        }
+                    }
+                    ui.separator();
+                }
+            });
+        if let Some((key, scene)) = install
+            && let Some(library) = self.library.clone()
+        {
+            for system in &library.systems {
+                if let Some(game) = system.games.iter().find(|game| game.key == key) {
+                    self.install_music(ctx, game.clone(), system.clone(), scene);
+                    break;
+                }
+            }
+        }
+    }
 }
 
 const SEARCH_FIELDS: [&str; 7] = [
@@ -1403,6 +1507,7 @@ impl eframe::App for Manager {
             View::Bulk => self.bulk_view(ui, ctx),
             View::Backup => self.backup_view(ui, ctx),
             View::Migrate => self.migrate_view(ui, ctx),
+            View::Music => self.music_view(ui, ctx),
             View::Updates => self.updates(ui, ctx),
         });
     }
