@@ -1510,6 +1510,33 @@ impl Manager {
                                 );
                             });
                             ui.heading(&game.metadata.title);
+                            let mut meta_parts = Vec::new();
+                            for part in [
+                                game.metadata.year.as_str(),
+                                game.metadata.publisher.as_str(),
+                                game.metadata.developer.as_str(),
+                                game.metadata.genre.as_str(),
+                            ] {
+                                if !part.trim().is_empty() {
+                                    meta_parts.push(part);
+                                }
+                            }
+                            if let Some(system) = &system {
+                                meta_parts.push(system.name.as_str());
+                            }
+                            if meta_parts.is_empty() {
+                                ui.label(
+                                    RichText::new("No metadata yet")
+                                        .size(13.0)
+                                        .color(theme::TEXT_3),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(meta_parts.join(" · "))
+                                        .size(13.0)
+                                        .color(theme::TEXT_2),
+                                );
+                            }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui::small_button(ui, Some(ui::CLOSE), "Close", true).clicked() {
@@ -1619,85 +1646,130 @@ impl Manager {
                                 }
                             }
                             EditorTab::Artwork => {
-                                match &cover_state {
-                                    thumbs::ThumbState::Ready(cover) => {
-                                        ui.add(
-                                            egui::Image::new(cover)
-                                                .max_size(egui::vec2(184.0, 144.0))
-                                                .corner_radius(egui::CornerRadius::same(14)),
-                                        );
-                                    }
-                                    thumbs::ThumbState::Loading => {
-                                        ui.label(
-                                            RichText::new("Loading cover…")
-                                                .size(13.0)
-                                                .color(theme::TEXT_3),
-                                        );
-                                    }
-                                    thumbs::ThumbState::Missing => {}
-                                }
+                                let mut set_kind = None;
+                                let mut remove_kind = None;
                                 if let Some(system) = &system {
-                                    egui::Grid::new("game-art-actions")
-                                        .num_columns(3)
-                                        .spacing([8.0, 6.0])
-                                        .show(ui, |ui| {
-                                            for kind in [
-                                                ArtKind::Cover,
-                                                ArtKind::Background,
-                                                ArtKind::MediaArt,
-                                                ArtKind::Logo,
-                                            ] {
-                                                if ops::art_path(&game, system, kind).is_none() {
-                                                    continue;
-                                                }
+                                    for kind in [
+                                        ArtKind::Cover,
+                                        ArtKind::Background,
+                                        ArtKind::MediaArt,
+                                        ArtKind::Logo,
+                                    ] {
+                                        if ops::art_path(&game, system, kind).is_none() {
+                                            continue;
+                                        }
+                                        let path = match kind {
+                                            ArtKind::Cover => game.cover.as_ref(),
+                                            ArtKind::Background => game.background.as_ref(),
+                                            ArtKind::MediaArt => game.media_art.as_ref(),
+                                            ArtKind::Logo => game.logo.as_ref(),
+                                        };
+                                        ui::inset_frame().show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
                                                 ui.label(
                                                     RichText::new(kind.label())
-                                                        .size(13.0)
-                                                        .color(theme::TEXT_3),
+                                                        .family(theme::medium())
+                                                        .size(16.0)
+                                                        .color(theme::TEXT),
                                                 );
-                                                if ui::small_button(
-                                                    ui,
-                                                    Some(ui::IMAGE),
-                                                    "Set",
-                                                    self.pending.is_none(),
-                                                )
-                                                .clicked()
-                                                    && self.leave_game()
-                                                    && let Some(path) = rfd::FileDialog::new()
-                                                        .add_filter(
-                                                            "Images",
-                                                            &["png", "jpg", "jpeg", "webp"],
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if ops::has_art(&game, kind)
+                                                            && ui::small_button(
+                                                                ui,
+                                                                Some(ui::TRASH),
+                                                                "Remove",
+                                                                self.pending.is_none(),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            remove_kind = Some(kind);
+                                                        }
+                                                        if ui::small_button(
+                                                            ui,
+                                                            Some(ui::IMAGE),
+                                                            "Set",
+                                                            self.pending.is_none(),
                                                         )
-                                                        .pick_file()
-                                                {
-                                                    self.set_art(
-                                                        ctx,
-                                                        game.clone(),
-                                                        system.clone(),
-                                                        kind,
-                                                        move || read_image(&path),
+                                                        .clicked()
+                                                        {
+                                                            set_kind = Some(kind);
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                            ui.add_space(6.0);
+                                            let width = ui.available_width();
+                                            if kind == ArtKind::Cover {
+                                                art_preview(
+                                                    ui,
+                                                    &cover_state,
+                                                    egui::vec2(width.min(184.0), 200.0),
+                                                    "No cover yet",
+                                                );
+                                            } else {
+                                                let (fit, display, empty) = match kind {
+                                                    ArtKind::Background => (
+                                                        [420, 260],
+                                                        egui::vec2(width.min(320.0), 185.0),
+                                                        "No background yet",
+                                                    ),
+                                                    ArtKind::MediaArt => (
+                                                        [160, 160],
+                                                        egui::vec2(width.min(120.0), 120.0),
+                                                        "No disc or cartridge art yet",
+                                                    ),
+                                                    ArtKind::Logo => (
+                                                        [420, 160],
+                                                        egui::vec2(width.min(300.0), 110.0),
+                                                        "No logo yet",
+                                                    ),
+                                                    ArtKind::Cover => unreachable!(),
+                                                };
+                                                if let Some(path) = path {
+                                                    let state = self.thumbs.preview(
+                                                        &format!(
+                                                            "art:{}:{}",
+                                                            game.key,
+                                                            kind.label()
+                                                        ),
+                                                        path,
+                                                        fit,
+                                                    );
+                                                    art_preview(ui, &state, display, empty);
+                                                } else {
+                                                    art_preview(
+                                                        ui,
+                                                        &thumbs::ThumbState::Missing,
+                                                        display,
+                                                        empty,
                                                     );
                                                 }
-                                                if ops::has_art(&game, kind) {
-                                                    if ui::small_button(
-                                                        ui,
-                                                        Some(ui::TRASH),
-                                                        "Remove",
-                                                        self.pending.is_none(),
-                                                    )
-                                                    .clicked()
-                                                        && self.leave_game()
-                                                    {
-                                                        self.remove_art(ctx, game.clone(), kind);
-                                                    }
-                                                } else {
-                                                    ui.label("");
-                                                }
-                                                ui.end_row();
                                             }
                                         });
+                                        ui.add_space(8.0);
+                                    }
                                 }
-                                ui.add_space(8.0);
+                                if let Some(kind) = remove_kind {
+                                    if self.leave_game() {
+                                        self.remove_art(ctx, game.clone(), kind);
+                                    }
+                                } else if let Some(kind) = set_kind
+                                    && self.leave_game()
+                                    && let Some(path) = rfd::FileDialog::new()
+                                        .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                                        .pick_file()
+                                    && let Some(system) = system.clone()
+                                {
+                                    self.set_art(ctx, game.clone(), system, kind, move || {
+                                        read_image(&path)
+                                    });
+                                }
+                                ui.add_space(2.0);
                                 ui.label(
                                     RichText::new(
                                         "Artwork changes are written to the stick immediately.",
@@ -3386,6 +3458,34 @@ fn last_library_path() -> Option<PathBuf> {
 
 fn is_stick_root(path: &Path) -> bool {
     path.is_dir() && (path.join("lpsx").is_dir() || path.join("games").is_dir())
+}
+
+fn art_preview(ui: &mut egui::Ui, state: &thumbs::ThumbState, max_size: egui::Vec2, empty: &str) {
+    match state {
+        thumbs::ThumbState::Ready(texture) => {
+            ui.add(
+                egui::Image::new(texture)
+                    .max_size(max_size)
+                    .corner_radius(egui::CornerRadius::same(12)),
+            );
+        }
+        thumbs::ThumbState::Loading => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new("Loading preview…")
+                        .size(12.5)
+                        .color(theme::TEXT_3),
+                );
+            });
+        }
+        thumbs::ThumbState::Missing => {
+            ui.horizontal(|ui| {
+                ui::icon(ui, ui::IMAGE, 18.0, theme::TEXT_3);
+                ui.label(RichText::new(empty).size(13.0).color(theme::TEXT_3));
+            });
+        }
+    }
 }
 
 fn read_image(path: &Path) -> Result<Vec<u8>, String> {
