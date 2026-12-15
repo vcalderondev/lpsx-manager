@@ -162,6 +162,16 @@ impl MusicFilter {
     }
 }
 
+fn default_music_filter(on_stick: usize, available: usize) -> MusicFilter {
+    if on_stick > 0 {
+        MusicFilter::OnStick
+    } else if available > 0 {
+        MusicFilter::Available
+    } else {
+        MusicFilter::All
+    }
+}
+
 struct UpdateProgress {
     running: bool,
     done: u64,
@@ -499,7 +509,7 @@ impl Manager {
                 self.status = format!("Music: {on_stick} on the stick, {available} available.",);
                 self.error = false;
                 self.music_rows = Some(rows);
-                self.music_filter = MusicFilter::All;
+                self.music_filter = default_music_filter(on_stick, available);
             }
             Err(error) => self.set_error(error),
         }
@@ -4177,5 +4187,13 @@ mod tests {
         let (entries, counts) = manager.all_game_indices(&library);
         assert_eq!(entries.len(), 2);
         assert_eq!((counts.all, counts.cover), (3, 2));
+    }
+
+    #[test]
+    fn music_mode_opens_on_the_most_relevant_filter() {
+        assert_eq!(default_music_filter(3, 0), MusicFilter::OnStick);
+        assert_eq!(default_music_filter(0, 2), MusicFilter::Available);
+        assert_eq!(default_music_filter(3, 2), MusicFilter::OnStick);
+        assert_eq!(default_music_filter(0, 0), MusicFilter::All);
     }
 }

@@ -84,7 +84,9 @@ and the visible-game cache are shared by the library and its editor.
   Existing `music.ogg` and `music.wav` files are never replaced by those
   sources. **Use my file…** imports an Ogg, WAV, MP3, M4A/AAC, FLAC, AIFF or Opus of
   the user's own for any game and removes the other music format. Music results
-  can be filtered by status and are virtualized as well.
+  can be filtered by status and are virtualized as well. The mode opens on
+  **Has music** when there is installed music, otherwise on **Available**,
+  otherwise on **All**.
 - **Reload** reads the selected library again. Use **Close** before removing it.
 - **Update LPSX** is one update and install panel: it checks the latest release,
   verifies its manifest, and installs or updates the stick. The release, a
