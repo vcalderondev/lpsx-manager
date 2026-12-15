@@ -125,6 +125,15 @@ struct ListCache {
     counts: GapCounts,
 }
 
+struct AllCache {
+    generation: u64,
+    query: String,
+    sort: SortBy,
+    gap: GapFilter,
+    entries: Vec<(usize, usize)>,
+    counts: GapCounts,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MusicFilter {
     All,
@@ -246,6 +255,7 @@ pub struct Manager {
     mark: Option<egui::TextureHandle>,
     library_generation: u64,
     list_cache: Option<ListCache>,
+    all_cache: Option<AllCache>,
 }
 
 impl Manager {
@@ -299,6 +309,7 @@ impl Manager {
             mark,
             library_generation: 0,
             list_cache: None,
+            all_cache: None,
         }
     }
 
@@ -965,8 +976,18 @@ impl Manager {
         let mut counts = GapCounts::default();
         let mut indices = Vec::new();
         for (index, game) in system.games.iter().enumerate() {
-            counts.all += 1;
             let gaps = autofill::gaps(game);
+            if !query.is_empty() {
+                let haystack = format!(
+                    "{} {} {}",
+                    game.metadata.title, game.serial, game.metadata.publisher
+                )
+                .to_lowercase();
+                if !haystack.contains(&query) {
+                    continue;
+                }
+            }
+            counts.all += 1;
             if gaps.contains(&"cover") {
                 counts.cover += 1;
             }
@@ -984,16 +1005,6 @@ impl Manager {
             };
             if !matches_gap {
                 continue;
-            }
-            if !query.is_empty() {
-                let haystack = format!(
-                    "{} {} {}",
-                    game.metadata.title, game.serial, game.metadata.publisher
-                )
-                .to_lowercase();
-                if !haystack.contains(&query) {
-                    continue;
-                }
             }
             indices.push(index);
         }
@@ -1040,6 +1051,97 @@ impl Manager {
             counts,
         });
         (indices, counts)
+    }
+
+    fn all_game_indices(&mut self, library: &Library) -> (Vec<(usize, usize)>, GapCounts) {
+        if let Some(cache) = &self.all_cache
+            && cache.generation == self.library_generation
+            && cache.query == self.filter
+            && cache.sort == self.sort
+            && cache.gap == self.gap_filter
+        {
+            return (cache.entries.clone(), cache.counts);
+        }
+        let query = self.filter.trim().to_lowercase();
+        let mut counts = GapCounts::default();
+        let mut entries = Vec::new();
+        for (system_index, system) in library.systems.iter().enumerate() {
+            for (game_index, game) in system.games.iter().enumerate() {
+                let gaps = autofill::gaps(game);
+                if !query.is_empty() {
+                    let haystack = format!(
+                        "{} {} {}",
+                        game.metadata.title, game.serial, game.metadata.publisher
+                    )
+                    .to_lowercase();
+                    if !haystack.contains(&query) {
+                        continue;
+                    }
+                }
+                counts.all += 1;
+                if gaps.contains(&"cover") {
+                    counts.cover += 1;
+                }
+                if gaps.contains(&"info") {
+                    counts.info += 1;
+                }
+                if gaps.contains(&"disc") {
+                    counts.disc += 1;
+                }
+                let matches_gap = match self.gap_filter {
+                    GapFilter::All => true,
+                    GapFilter::Cover => gaps.contains(&"cover"),
+                    GapFilter::Info => gaps.contains(&"info"),
+                    GapFilter::Disc => gaps.contains(&"disc"),
+                };
+                if !matches_gap {
+                    continue;
+                }
+                entries.push((system_index, game_index));
+            }
+        }
+        let sort = self.sort;
+        let mut keyed = entries
+            .into_iter()
+            .map(|(system_index, game_index)| {
+                let game = &library.systems[system_index].games[game_index];
+                let title = game.metadata.title.to_lowercase();
+                let key = match sort {
+                    SortBy::Title => title,
+                    SortBy::Year => {
+                        let year = if game.metadata.year.trim().is_empty() {
+                            "9999".to_owned()
+                        } else {
+                            game.metadata.year.trim().to_owned()
+                        };
+                        format!("{year}|{title}")
+                    }
+                    SortBy::Publisher => {
+                        let publisher = if game.metadata.publisher.trim().is_empty() {
+                            "~".to_owned()
+                        } else {
+                            game.metadata.publisher.trim().to_lowercase()
+                        };
+                        format!("{publisher}|{title}")
+                    }
+                };
+                (system_index, game_index, key)
+            })
+            .collect::<Vec<_>>();
+        keyed.sort_by(|left, right| left.2.cmp(&right.2));
+        let entries = keyed
+            .into_iter()
+            .map(|(system_index, game_index, _)| (system_index, game_index))
+            .collect::<Vec<_>>();
+        self.all_cache = Some(AllCache {
+            generation: self.library_generation,
+            query: self.filter.clone(),
+            sort,
+            gap: self.gap_filter,
+            entries: entries.clone(),
+            counts,
+        });
+        (entries, counts)
     }
 
     fn tools_view(&mut self, ui: &mut egui::Ui) {
@@ -1305,32 +1407,32 @@ impl Manager {
         let active = self
             .platform
             .as_deref()
-            .and_then(|id| library.systems.iter().find(|system| system.id == id))
-            .or_else(|| {
-                library
-                    .systems
-                    .iter()
-                    .find(|system| !system.games.is_empty())
-            })
-            .unwrap_or(&library.systems[0]);
-        let mut next_platform = None;
+            .and_then(|id| library.systems.iter().find(|system| system.id == id));
+        let total_games: usize = library
+            .systems
+            .iter()
+            .map(|system| system.games.len())
+            .sum();
+        let mut next_platform: Option<Option<String>> = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            if ui::tab(ui, "All", total_games, active.is_none()).clicked() {
+                next_platform = Some(None);
+            }
             for platform in &library.systems {
-                let selected = platform.id == active.id;
+                let selected = active.is_some_and(|system| system.id == platform.id);
                 if ui::tab(ui, &platform.name, platform.games.len(), selected).clicked() {
-                    next_platform = Some(platform.id.clone());
+                    next_platform = Some(Some(platform.id.clone()));
                 }
             }
         });
-        if let Some(id) = next_platform.filter(|id| id != &active.id)
+        if let Some(next) = next_platform
+            && next != self.platform
             && self.pending.is_none()
             && self.leave_game()
         {
-            self.platform = Some(id);
+            self.platform = next;
             self.select(ctx, None);
-            self.filter.clear();
-            self.gap_filter = GapFilter::All;
             return;
         }
 
@@ -1394,6 +1496,10 @@ impl Manager {
         if add_game_open {
             self.add_game_open = true;
         }
+        let Some(active) = active else {
+            self.all_games_view(ui, ctx, &library);
+            return;
+        };
 
         let (indices, counts) = self.visible_indices(active);
         ui.add_space(2.0);
@@ -1535,6 +1641,156 @@ impl Manager {
                             }
                         }
                     });
+                }
+            });
+        if let Some(key) = chosen
+            && self.leave_game()
+        {
+            self.select(ctx, Some(key));
+        }
+    }
+
+    fn all_games_view(&mut self, ui: &mut egui::Ui, ctx: &Context, library: &Library) {
+        let (entries, counts) = self.all_game_indices(library);
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+            for filter in [
+                GapFilter::All,
+                GapFilter::Cover,
+                GapFilter::Info,
+                GapFilter::Disc,
+            ] {
+                let count = counts.count(filter);
+                if filter != GapFilter::All && count == 0 {
+                    continue;
+                }
+                if ui::chip(ui, filter.label(false), count, self.gap_filter == filter).clicked() {
+                    self.gap_filter = filter;
+                }
+            }
+        });
+        ui.add_space(2.0);
+        let summary = if self.filter.trim().is_empty() && self.gap_filter == GapFilter::All {
+            format!("All platforms · {} games", entries.len())
+        } else {
+            format!("All platforms · {} matches", entries.len())
+        };
+        ui.label(
+            RichText::new(summary)
+                .monospace()
+                .size(12.0)
+                .color(theme::TEXT_3),
+        );
+        if entries.is_empty() {
+            if !self.filter.trim().is_empty() || self.gap_filter != GapFilter::All {
+                ui::empty_state(
+                    ui,
+                    ui::SEARCH,
+                    "Nothing matches.",
+                    "Try a different search, platform or filter.",
+                );
+            } else {
+                ui::empty_state(
+                    ui,
+                    ui::GAMEPAD,
+                    "No games on this stick yet.",
+                    "Add a game or choose a platform tab to see its files.",
+                );
+            }
+            return;
+        }
+        let selected_key = self.selected.clone();
+        let thumbs = &mut self.thumbs;
+        let mut chosen = None;
+        ui.spacing_mut().item_spacing.y = 8.0;
+        egui::ScrollArea::vertical()
+            .id_salt("all-games")
+            .auto_shrink([false, false])
+            .show_rows(ui, 84.0, entries.len(), |ui, range| {
+                for index in range {
+                    let (system_index, game_index) = entries[index];
+                    let system = &library.systems[system_index];
+                    let game = &system.games[game_index];
+                    let state = thumbs.get(game, system.cover_aspect);
+                    let selected = selected_key.as_deref() == Some(game.key.as_str());
+                    let frame = ui::inset_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height(56.0);
+                        ui.horizontal(|ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(80.0, 56.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| match &state {
+                                    thumbs::ThumbState::Ready(texture) => {
+                                        ui.add(
+                                            egui::Image::new(texture)
+                                                .max_size(egui::vec2(76.0, 52.0))
+                                                .corner_radius(egui::CornerRadius::same(8)),
+                                        );
+                                    }
+                                    thumbs::ThumbState::Loading => {
+                                        ui.spinner();
+                                    }
+                                    thumbs::ThumbState::Missing => {
+                                        ui::icon(ui, ui::IMAGE, 16.0, theme::TEXT_3);
+                                    }
+                                },
+                            );
+                            ui.vertical(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&game.metadata.title)
+                                            .family(theme::medium())
+                                            .size(16.0)
+                                            .color(theme::TEXT),
+                                    )
+                                    .truncate(),
+                                );
+                                let mut meta = vec![system.name.as_str()];
+                                for part in [
+                                    game.metadata.year.as_str(),
+                                    game.metadata.publisher.as_str(),
+                                ] {
+                                    if !part.trim().is_empty() {
+                                        meta.push(part);
+                                    }
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(meta.join(" · "))
+                                            .size(12.5)
+                                            .color(theme::TEXT_3),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        });
+                    });
+                    let response = ui.interact(
+                        frame.response.rect,
+                        ui.id().with(("all-game-row", index)),
+                        egui::Sense::click(),
+                    );
+                    if response.hovered() || selected {
+                        ui.painter().rect_stroke(
+                            frame.response.rect,
+                            egui::CornerRadius::same(14),
+                            egui::Stroke::new(
+                                if selected { 2.0_f32 } else { 1.0_f32 },
+                                if selected {
+                                    theme::FOCUS
+                                } else {
+                                    theme::GLASS_EDGE_STRONG
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    if response.clicked() && !selected {
+                        chosen = Some(game.key.clone());
+                    }
+                    response.on_hover_cursor(egui::CursorIcon::PointingHand);
                 }
             });
         if let Some(key) = chosen
@@ -3876,5 +4132,50 @@ mod tests {
         assert_eq!(last_library_in(&state), Some(stick));
         std::fs::write(state.join("last-library"), b"  \n").unwrap();
         assert!(last_library_in(&state).is_none());
+    }
+
+    #[test]
+    fn all_game_indices_search_every_platform() {
+        let mut manager = Manager::new(&egui::Context::default());
+        let psx = system(vec![
+            game("Zeta", "2001", "Studio B", false, false, false),
+            game("Alpha", "1999", "Studio A", false, false, false),
+        ]);
+        let mut snes = system(vec![game("Mario", "1991", "Nintendo", true, false, false)]);
+        snes.id = "snes".into();
+        snes.name = "Super Nintendo".into();
+        let library = Library {
+            root: PathBuf::new(),
+            systems: vec![psx, snes],
+            version: None,
+            has_lpsx: true,
+            has_eris: false,
+        };
+        let (entries, counts) = manager.all_game_indices(&library);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(counts.all, 3);
+        assert_eq!(counts.cover, 2);
+        let names = entries
+            .iter()
+            .map(|&(system, game)| library.systems[system].games[game].metadata.title.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Alpha", "Mario", "Zeta"]);
+
+        manager.filter = "nintendo".into();
+        let (entries, counts) = manager.all_game_indices(&library);
+        assert_eq!(entries.len(), 1);
+        assert_eq!((counts.all, counts.cover), (1, 0));
+        assert_eq!(
+            library.systems[entries[0].0].games[entries[0].1]
+                .metadata
+                .title,
+            "Mario"
+        );
+
+        manager.filter.clear();
+        manager.gap_filter = GapFilter::Cover;
+        let (entries, counts) = manager.all_game_indices(&library);
+        assert_eq!(entries.len(), 2);
+        assert_eq!((counts.all, counts.cover), (3, 2));
     }
 }
