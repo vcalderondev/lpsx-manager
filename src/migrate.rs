@@ -3,7 +3,7 @@
 //! overwrites an existing destination.
 
 use crate::library::{Library, decode};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -69,6 +69,8 @@ pub enum Kind {
     Save,
     State,
     System,
+    Core,
+    App,
 }
 
 impl Kind {
@@ -79,6 +81,8 @@ impl Kind {
             Self::Save => "save",
             Self::State => "state",
             Self::System => "system",
+            Self::Core => "core",
+            Self::App => "app",
         }
     }
 }
@@ -305,6 +309,162 @@ fn retroarch_root(frontend: Frontend) -> Option<&'static str> {
         Frontend::BleemSync => Some("bleemsync/opt/retroarch"),
         Frontend::AutoBleem | Frontend::RetroBoot => Some("retroarch"),
         Frontend::BleemSync0 => None,
+    }
+}
+
+fn retroarch_dirs(frontend: Frontend) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let root = PathBuf::from(retroarch_root(frontend)?);
+    match frontend {
+        Frontend::Eris | Frontend::BleemSync => Some((
+            root.join("config/retroarch/playlists"),
+            root.join("config/retroarch/thumbnails"),
+            root.join("config/retroarch/cores"),
+        )),
+        Frontend::AutoBleem | Frontend::RetroBoot => Some((
+            root.join("playlists"),
+            root.join("thumbnails"),
+            root.join("cores"),
+        )),
+        Frontend::BleemSync0 => None,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PlaylistEntry {
+    label: String,
+    playlist: String,
+}
+
+fn stick_path(path: &str) -> Option<PathBuf> {
+    let path = path.trim();
+    if let Some(relative) = path.strip_prefix("/media/") {
+        Some(PathBuf::from(relative))
+    } else if !path.starts_with('/') && !path.is_empty() {
+        Some(PathBuf::from(path))
+    } else {
+        None
+    }
+}
+
+fn parse_playlist(text: &str) -> Vec<(String, String)> {
+    let trimmed = text.trim();
+    if trimmed.starts_with('{') {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            return Vec::new();
+        };
+        return value
+            .get("items")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| {
+                        (
+                            item.get("path")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                            item.get("label")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    let lines = trimmed.lines().collect::<Vec<_>>();
+    lines
+        .chunks(6)
+        .filter_map(|chunk| {
+            let path = chunk.first()?.trim();
+            if path.is_empty() {
+                None
+            } else {
+                Some((
+                    path.to_owned(),
+                    chunk
+                        .get(1)
+                        .map(|line| line.trim())
+                        .unwrap_or("")
+                        .to_owned(),
+                ))
+            }
+        })
+        .collect()
+}
+
+fn playlist_index(library: &Library, frontend: Frontend) -> BTreeMap<String, PlaylistEntry> {
+    let mut out = BTreeMap::new();
+    let Some((playlists, _, _)) = retroarch_dirs(frontend) else {
+        return out;
+    };
+    for file in list_files(library, &playlists) {
+        if extension(&file) != "lpl" {
+            continue;
+        }
+        let Some(text) = read_text(library, &file) else {
+            continue;
+        };
+        let playlist = stem(&file);
+        for (path, label) in parse_playlist(&text) {
+            if let Some(stick) = stick_path(&path) {
+                let key = stick.to_string_lossy().replace('\\', "/").to_lowercase();
+                out.insert(
+                    key,
+                    PlaylistEntry {
+                        label,
+                        playlist: playlist.clone(),
+                    },
+                );
+            }
+        }
+    }
+    out
+}
+
+fn thumb_name(label: &str) -> String {
+    label
+        .chars()
+        .map(|ch| {
+            if matches!(
+                ch,
+                '&' | '*' | '/' | ':' | '`' | '<' | '>' | '?' | '\\' | '|'
+            ) {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+fn lpsx_core_for(file: &str) -> Option<&'static str> {
+    let name = file.trim_end_matches(".so").trim_end_matches("_libretro");
+    match name {
+        "pcsx_rearmed"
+        | "pcsx_rearmed_interpreter"
+        | "pcsx_rearmed_neon"
+        | "pcsx1"
+        | "mednafen_psx"
+        | "mednafen_psx_hw"
+        | "swanstation"
+        | "duckstation" => Some("pcsx_rearmed"),
+        "fceumm" | "nestopia" | "quicknes" | "mesen" => Some("fceumm"),
+        "snes9x"
+        | "snes9x2002"
+        | "snes9x2005"
+        | "snes9x2005_plus"
+        | "snes9x2010"
+        | "bsnes_mercury_performance" => Some("snes9x"),
+        "genesis_plus_gx" | "genesis_plus_gx_wide" | "picodrive" => Some("genesis_plus_gx"),
+        "gambatte" | "gearboy" | "tgbdual" | "sameboy" => Some("gambatte"),
+        "gpsp" | "mgba" | "vba_next" | "vbam" | "meteor" => Some("gpsp"),
+        "mupen64plus_next" | "mupen64plus_next_gles3" | "mupen64plus" => Some("mupen64plus_next"),
+        "ppsspp" => Some("ppsspp"),
+        "fbneo" | "fbalpha" | "mame2003" | "mame2003_plus" => Some("fbneo"),
+        _ => None,
     }
 }
 
@@ -818,7 +978,14 @@ fn plan_psc_games(
     }
 }
 
-fn plan_roms(library: &Library, frontend: Frontend, items: &mut Vec<Item>, next: &mut usize) {
+fn plan_roms(
+    library: &Library,
+    frontend: Frontend,
+    playlists: &BTreeMap<String, PlaylistEntry>,
+    thumbnails: Option<&Path>,
+    items: &mut Vec<Item>,
+    next: &mut usize,
+) {
     for roms_dir in rom_dirs(frontend) {
         for folder in list_dirs(library, roms_dir) {
             let folder_system = system_from_folder(&folder);
@@ -842,7 +1009,14 @@ fn plan_roms(library: &Library, frontend: Frontend, items: &mut Vec<Item>, next:
                 {
                     continue;
                 }
-                let label = title_from_stem(&stem(&file));
+                let key = file.to_string_lossy().replace('\\', "/").to_lowercase();
+                let meta = playlists.get(&key);
+                let file_label = title_from_stem(&stem(&file));
+                let label = meta
+                    .map(|entry| entry.label.trim())
+                    .filter(|label| !label.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| file_label.clone());
                 let Some(system) = system else {
                     items.push(Item {
                         id: format!("{}", *next + 1),
@@ -957,6 +1131,55 @@ fn plan_roms(library: &Library, frontend: Frontend, items: &mut Vec<Item>, next:
                         break;
                     }
                 }
+                if let Some(entry) = meta {
+                    let title = entry.label.trim();
+                    if !title.is_empty() && title != file_label {
+                        let ini = PathBuf::from("games")
+                            .join(&system)
+                            .join(format!("{source_stem}.ini"));
+                        if !existing && !exists(library, &ini.to_string_lossy()) {
+                            let text = format!(
+                                "[Game]\nTitle={}\n",
+                                title.replace('\n', " ").replace('\r', " ")
+                            );
+                            ops.push(Op::Write {
+                                to: ini,
+                                bytes: text.into_bytes(),
+                            });
+                        }
+                    }
+                    if let Some(thumbnails) = thumbnails
+                        && !existing
+                    {
+                        let folder = thumbnails.join(&entry.playlist);
+                        let boxart = folder
+                            .join("Named_Boxarts")
+                            .join(format!("{}.png", thumb_name(&entry.label)));
+                        if library.file_len(&boxart).ok().flatten().is_some() {
+                            let to = PathBuf::from("games")
+                                .join(&system)
+                                .join(format!("{source_stem}.png"));
+                            if !ops.iter().any(
+                                |op| matches!(op, Op::Copy { to: target, .. } if target == &to),
+                            ) {
+                                ops.push(Op::Copy { from: boxart, to });
+                            }
+                        }
+                        let snap = folder
+                            .join("Named_Snaps")
+                            .join(format!("{}.png", thumb_name(&entry.label)));
+                        if library.file_len(&snap).ok().flatten().is_some() {
+                            let to = PathBuf::from("games")
+                                .join(&system)
+                                .join(format!("{source_stem}-background.png"));
+                            if !ops.iter().any(
+                                |op| matches!(op, Op::Copy { to: target, .. } if target == &to),
+                            ) {
+                                ops.push(Op::Copy { from: snap, to });
+                            }
+                        }
+                    }
+                }
                 let bytes = library.file_len(&file).ok().flatten().unwrap_or(0);
                 items.push(Item {
                     id: format!("{}", *next + 1),
@@ -1012,6 +1235,29 @@ fn plan_retroarch(
     let Some(root) = retroarch_root(frontend) else {
         return;
     };
+    if let Some((_, _, cores)) = retroarch_dirs(frontend) {
+        for file in list_files(library, &cores) {
+            if extension(&file) != "so" {
+                continue;
+            }
+            let label = file_name(&file);
+            items.push(Item {
+                id: format!("{}", *next + 1),
+                kind: Kind::Core,
+                action: Action::Skip,
+                frontend,
+                label: label.clone(),
+                system: None,
+                sources: vec![file],
+                dest: None,
+                bytes: 0,
+                ops: Vec::new(),
+                reason: Some("binary-core".into()),
+                detail: lpsx_core_for(&label).map(str::to_owned),
+            });
+            *next += 1;
+        }
+    }
     let saves_root = PathBuf::from(root).join("saves");
     let mut saves = Vec::new();
     walk(library, &saves_root, 4, &mut saves);
@@ -1114,12 +1360,40 @@ fn plan_retroarch(
     }
 }
 
+fn plan_apps(library: &Library, frontend: Frontend, items: &mut Vec<Item>, next: &mut usize) {
+    if frontend != Frontend::AutoBleem {
+        return;
+    }
+    for name in list_dirs(library, "Apps") {
+        if name.starts_with('.') {
+            continue;
+        }
+        items.push(Item {
+            id: format!("{}", *next + 1),
+            kind: Kind::App,
+            action: Action::Skip,
+            frontend,
+            label: name.clone(),
+            system: None,
+            sources: vec![PathBuf::from("Apps").join(&name)],
+            dest: None,
+            bytes: 0,
+            ops: Vec::new(),
+            reason: Some("app".into()),
+            detail: None,
+        });
+        *next += 1;
+    }
+}
+
 pub fn build_plan(library: &Library) -> Plan {
     let frontends = detect(library);
     let mut items = Vec::new();
     let mut next = 0;
     let mut claimed = BTreeSet::new();
     for detection in &frontends {
+        let playlists = playlist_index(library, detection.frontend);
+        let thumbnails = retroarch_dirs(detection.frontend).map(|(_, thumbnails, _)| thumbnails);
         plan_psc_games(
             library,
             detection.frontend,
@@ -1127,7 +1401,14 @@ pub fn build_plan(library: &Library) -> Plan {
             &mut next,
             &mut claimed,
         );
-        plan_roms(library, detection.frontend, &mut items, &mut next);
+        plan_roms(
+            library,
+            detection.frontend,
+            &playlists,
+            thumbnails.as_deref(),
+            &mut items,
+            &mut next,
+        );
         plan_retroarch(
             library,
             detection.frontend,
@@ -1135,6 +1416,7 @@ pub fn build_plan(library: &Library) -> Plan {
             &mut next,
             &mut claimed,
         );
+        plan_apps(library, detection.frontend, &mut items, &mut next);
     }
     Plan {
         has_lpsx: exists(library, "lpsx"),
@@ -1257,5 +1539,21 @@ mod tests {
         let applied_again = apply_plan(&library, &plan).unwrap();
         assert_eq!(applied_again.written, 0);
         assert!(applied_again.existed > 0);
+    }
+
+    #[test]
+    fn reads_playlist_labels_and_maps_foreign_cores() {
+        let entries = parse_playlist(
+            r#"{"items":[{"path":"/media/roms/snes/Zelda.sfc","label":"The Legend of Zelda"}]}"#,
+        );
+        assert_eq!(
+            entries,
+            vec![(
+                "/media/roms/snes/Zelda.sfc".to_owned(),
+                "The Legend of Zelda".to_owned()
+            )]
+        );
+        assert_eq!(lpsx_core_for("snes9x2005_libretro.so"), Some("snes9x"));
+        assert_eq!(thumb_name("A/B: C"), "A_B_ C");
     }
 }

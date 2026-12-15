@@ -45,6 +45,8 @@ Choose individual fields or **Select all** before copying them into the editor.
   layout without overwriting existing destinations. PlayStation memory cards are
   converted to `.srm`, RetroArch saves and system files are copied, and other
   frontends' save states and options that cannot be carried safely are reported.
+  Playlist labels and box art feed the migrated ROMs; foreign cores and AutoBleem
+  apps are listed as skipped rather than copied.
 - **Music** reads the lpsx-scenes index, matches scenes by serial or title, and
   installs their files under `scene/` (or `<stem>-scene/`) with the MIDI rendered
   into `music.wav`. CD audio tracks of `.cue`/`.bin` disc images are written as
@@ -59,9 +61,9 @@ Choose individual fields or **Select all** before copying them into the editor.
   release, verifies every file, and preserves settings, saves, games and edited
   configuration files.
 
-The Rust build is a development preview. Cores, configuration, playlists and
-apps from other frontends, sequenced music, other own-audio formats, and the
-remaining workflows tracked by the workspace parity matrix are pending.
+The Rust build is a development preview. RetroArch configuration and remaps,
+sequenced music, other own-audio formats, and the remaining workflows tracked by
+the workspace parity matrix are pending.
 
 ## Public builds
 
