@@ -1692,7 +1692,10 @@ impl Manager {
                     }
                     if ui.button("Use my file…").clicked()
                         && let Some(source) = rfd::FileDialog::new()
-                            .add_filter("Audio", &["ogg", "wav"])
+                            .add_filter(
+                                "Audio",
+                                &["ogg", "wav", "mp3", "m4a", "aac", "flac", "aiff", "aif"],
+                            )
                             .pick_file()
                     {
                         import = Some((row.key.clone(), source));

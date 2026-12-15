@@ -2,7 +2,7 @@
 //! its files, verifies them and renders its MIDI to the `music.wav` LPSX plays.
 
 use crate::{
-    disc_audio,
+    audio_decode, disc_audio,
     library::{Game, Layout, Library, System},
     services::{self, Scene, SceneIndex},
     synth, xa_audio,
@@ -239,24 +239,43 @@ pub fn import_own(library: &Library, game: &Game, source: &Path) -> Result<Vec<P
         .and_then(|value| value.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let (target, other) = match extension.as_str() {
-        "ogg" => (ogg, wav),
-        "wav" => (wav, ogg),
-        _ => return Err("Choose an Ogg or WAV audio file.".into()),
-    };
-    let mut file = File::open(source).map_err(|error| error.to_string())?;
-    let mut header = [0_u8; 12];
-    file.read_exact(&mut header)
-        .map_err(|error| error.to_string())?;
-    if extension == "ogg" && &header[..4] != b"OggS" {
-        return Err("The selected file is not an Ogg file.".into());
+    match extension.as_str() {
+        "ogg" => {
+            let mut file = File::open(source).map_err(|error| error.to_string())?;
+            let mut header = [0_u8; 12];
+            file.read_exact(&mut header)
+                .map_err(|error| error.to_string())?;
+            if &header[..4] != b"OggS" {
+                return Err("The selected file is not an Ogg file.".into());
+            }
+            library.copy_verified(&ogg, source)?;
+            library.remove(&wav, false)?;
+            Ok(vec![ogg])
+        }
+        "wav" => {
+            let mut file = File::open(source).map_err(|error| error.to_string())?;
+            let mut header = [0_u8; 12];
+            file.read_exact(&mut header)
+                .map_err(|error| error.to_string())?;
+            if &header[..4] != b"RIFF" || &header[8..12] != b"WAVE" {
+                return Err("The selected file is not a WAV file.".into());
+            }
+            library.copy_verified(&wav, source)?;
+            library.remove(&ogg, false)?;
+            Ok(vec![wav])
+        }
+        "mp3" | "m4a" | "aac" | "flac" | "aiff" | "aif" => {
+            let mut pcm = audio_decode::decode_file(source, disc_audio::WAV_MAX_SECONDS)?;
+            if pcm.left.is_empty() {
+                return Err("The selected audio file has no playable samples.".into());
+            }
+            disc_audio::fade_ends(&mut pcm);
+            library.write_verified(&wav, &disc_audio::stereo_wav(&pcm))?;
+            library.remove(&ogg, false)?;
+            Ok(vec![wav])
+        }
+        _ => Err("Choose an Ogg, WAV, MP3, M4A, AAC, FLAC or AIFF audio file.".into()),
     }
-    if extension == "wav" && (&header[..4] != b"RIFF" || &header[8..12] != b"WAVE") {
-        return Err("The selected file is not a WAV file.".into());
-    }
-    library.copy_verified(&target, source)?;
-    library.remove(&other, false)?;
-    Ok(vec![target])
 }
 
 fn sha256(bytes: &[u8]) -> String {
