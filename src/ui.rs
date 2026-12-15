@@ -23,6 +23,7 @@ pub const RIGHT_TO_BRACKET: &str = "\u{f2f6}";
 pub const MUSIC: &str = "\u{f001}";
 pub const ARROWS_ROTATE: &str = "\u{f021}";
 pub const ARROW_UP_RIGHT: &str = "\u{f08e}";
+pub const GLOBE: &str = "\u{f0ac}";
 pub const COMPACT_DISC: &str = "\u{f51f}";
 pub const SD_CARD: &str = "\u{f7c2}";
 pub const ALIGN_LEFT: &str = "\u{f036}";
@@ -32,7 +33,10 @@ pub const CIRCLE_INFO: &str = "\u{f05a}";
 pub const IMAGE: &str = "\u{f03e}";
 pub const TRASH: &str = "\u{f1f8}";
 pub const DOWNLOAD: &str = "\u{f019}";
+pub const CLOUD_ARROW_DOWN: &str = "\u{f0ed}";
 pub const SAVE: &str = "\u{f0c7}";
+pub const COPY: &str = "\u{f0c5}";
+pub const TERMINAL: &str = "\u{f120}";
 
 pub struct GameCard<'a> {
     pub width: f32,

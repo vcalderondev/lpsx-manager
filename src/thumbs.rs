@@ -1,20 +1,25 @@
-//! Bounded, lazy cover-thumbnail loading for large libraries.
+//! Asynchronous, bounded cover-thumbnail loading for large libraries.
 //!
-//! The grid only asks for the rows that are on screen. Each frame also has a
-//! small decoding budget so a fast scroll cannot block the interface, and the
-//! cache evicts least-recently-used covers instead of keeping a library's whole
-//! artwork in memory.
+//! The grid only asks for the rows that are on screen. File reads and image
+//! decoding happen on worker threads, so scrolling, resizing and switching
+//! platforms never wait for a cover to decode. A small cache evicts
+//! least-recently-used covers instead of keeping a library's whole artwork in
+//! memory.
 
-use crate::{
-    images,
-    library::{Game, Library},
-};
+use crate::{images, library::Game};
 use eframe::egui::{self, Context, TextureHandle};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::File;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
 
 const MAX_TEXTURES: usize = 192;
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 const THUMB_SIZE: u32 = 192;
+const MAX_PENDING: usize = 256;
+const WORKERS: usize = 2;
 
 pub enum ThumbState {
     Ready(TextureHandle),
@@ -22,31 +27,75 @@ pub enum ThumbState {
     Missing,
 }
 
+struct Request {
+    key: String,
+    path: PathBuf,
+}
+
 pub struct ThumbCache {
     textures: HashMap<String, Option<TextureHandle>>,
     order: VecDeque<String>,
-    budget: u32,
+    pending: HashSet<String>,
+    sender: mpsc::Sender<Request>,
+    receiver: mpsc::Receiver<(String, Option<egui::ColorImage>)>,
 }
 
 impl ThumbCache {
-    pub fn new() -> Self {
+    pub fn new(ctx: &Context) -> Self {
+        let (sender, request_receiver) = mpsc::channel::<Request>();
+        let (result_sender, receiver) = mpsc::channel::<(String, Option<egui::ColorImage>)>();
+        let request_receiver = Arc::new(Mutex::new(request_receiver));
+        for _ in 0..WORKERS {
+            let request_receiver = request_receiver.clone();
+            let result_sender = result_sender.clone();
+            let ctx = ctx.clone();
+            thread::spawn(move || {
+                loop {
+                    let request = {
+                        let Ok(receiver) = request_receiver.lock() else {
+                            break;
+                        };
+                        let Ok(request) = receiver.recv() else {
+                            break;
+                        };
+                        request
+                    };
+                    let image = load_thumbnail(&request.path);
+                    if result_sender.send((request.key, image)).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+        }
         Self {
             textures: HashMap::new(),
             order: VecDeque::new(),
-            budget: 0,
+            pending: HashSet::new(),
+            sender,
+            receiver,
         }
     }
 
-    pub fn begin_frame(&mut self, budget: u32) {
-        self.budget = budget;
+    pub fn poll(&mut self, ctx: &Context) {
+        while let Ok((key, image)) = self.receiver.try_recv() {
+            if !self.pending.remove(&key) {
+                continue;
+            }
+            let texture = image.map(|image| {
+                ctx.load_texture(format!("thumb:{key}"), image, egui::TextureOptions::LINEAR)
+            });
+            self.insert(&key, texture);
+        }
     }
 
     pub fn clear(&mut self) {
         self.textures.clear();
         self.order.clear();
+        self.pending.clear();
     }
 
-    pub fn get(&mut self, ctx: &Context, library: &Library, game: &Game) -> ThumbState {
+    pub fn get(&mut self, game: &Game) -> ThumbState {
         if let Some(cached) = self.textures.get(&game.key) {
             let state = match cached {
                 Some(texture) => ThumbState::Ready(texture.clone()),
@@ -59,30 +108,22 @@ impl ThumbCache {
             self.insert(&game.key, None);
             return ThumbState::Missing;
         };
-        if self.budget == 0 {
+        if self.pending.contains(&game.key) || self.pending.len() >= MAX_PENDING {
             return ThumbState::Loading;
         }
-        self.budget -= 1;
-        let texture = cover
-            .strip_prefix(&library.root)
-            .ok()
-            .and_then(|relative| library.read_file_limited(relative, MAX_IMAGE_BYTES).ok())
-            .and_then(|bytes| images::decode(&bytes).ok())
-            .map(|image| {
-                let image = image.thumbnail(THUMB_SIZE, THUMB_SIZE).to_rgba8();
-                let size = [image.width() as usize, image.height() as usize];
-                ctx.load_texture(
-                    format!("thumb:{}", game.key),
-                    egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
-                    egui::TextureOptions::LINEAR,
-                )
-            });
-        let state = match &texture {
-            Some(texture) => ThumbState::Ready(texture.clone()),
-            None => ThumbState::Missing,
-        };
-        self.insert(&game.key, texture);
-        state
+        if self
+            .sender
+            .send(Request {
+                key: game.key.clone(),
+                path: cover.clone(),
+            })
+            .is_err()
+        {
+            self.insert(&game.key, None);
+            return ThumbState::Missing;
+        }
+        self.pending.insert(game.key.clone());
+        ThumbState::Loading
     }
 
     fn insert(&mut self, key: &str, texture: Option<TextureHandle>) {
@@ -104,11 +145,36 @@ impl ThumbCache {
     }
 }
 
+fn load_thumbnail(path: &PathBuf) -> Option<egui::ColorImage> {
+    let file = File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let image = images::decode(&bytes).ok()?;
+    let image = image
+        .resize_to_fill(
+            THUMB_SIZE,
+            THUMB_SIZE,
+            image::imageops::FilterType::Triangle,
+        )
+        .to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        size,
+        image.as_raw(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::library::{Layout, Metadata};
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
 
     fn game(root: &Path, key: &str, cover: PathBuf) -> Game {
         Game {
@@ -140,42 +206,32 @@ mod tests {
     }
 
     #[test]
-    fn loads_only_visible_covers_within_the_frame_budget() {
+    fn loads_covers_asynchronously_and_returns_them_after_polling() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let cover = root.join("cover.png");
         image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
             .save(&cover)
             .unwrap();
-        let library = Library {
-            root: root.to_path_buf(),
-            systems: Vec::new(),
-            version: None,
-            has_lpsx: true,
-            has_eris: false,
-        };
         let ctx = egui::Context::default();
         let first = game(root, "a", cover.clone());
         let second = game(root, "b", cover);
-        let mut cache = ThumbCache::new();
-        cache.begin_frame(1);
-        assert!(matches!(
-            cache.get(&ctx, &library, &first),
-            ThumbState::Ready(_)
-        ));
-        assert!(matches!(
-            cache.get(&ctx, &library, &second),
-            ThumbState::Loading
-        ));
-        cache.begin_frame(1);
-        assert!(matches!(
-            cache.get(&ctx, &library, &second),
-            ThumbState::Ready(_)
-        ));
-        cache.begin_frame(0);
-        assert!(matches!(
-            cache.get(&ctx, &library, &first),
-            ThumbState::Ready(_)
-        ));
+        let mut cache = ThumbCache::new(&ctx);
+        assert!(matches!(cache.get(&first), ThumbState::Loading));
+        assert!(matches!(cache.get(&second), ThumbState::Loading));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cache.poll(&ctx);
+            if matches!(cache.get(&first), ThumbState::Ready(_))
+                && matches!(cache.get(&second), ThumbState::Ready(_))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "thumbnail workers did not finish"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
