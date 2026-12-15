@@ -1021,7 +1021,7 @@ impl Manager {
                     .map_err(|error| error.to_string())
             });
         }
-        let mut cover = None;
+        let mut art = None;
         if let Some(matches) = &self.matches {
             for warning in &matches.warnings {
                 ui.small(warning);
@@ -1045,12 +1045,26 @@ impl Manager {
                         .iter()
                         .find(|system| system.games.iter().any(|item| item.key == game.key))
                 });
-                if let Some(url) = system.and_then(|system| result.cover_url(&system.id))
-                    && system
-                        .is_some_and(|system| ops::art_path(game, system, ArtKind::Cover).is_some())
-                    && ui.button("Use cover from this result").clicked()
-                {
-                    cover = Some(url);
+                if let Some(system) = system {
+                    if ops::art_path(game, system, ArtKind::Cover).is_some()
+                        && let Some(url) = result.cover_url(&system.id)
+                        && ui.button("Use cover from this result").clicked()
+                    {
+                        art = Some((ArtKind::Cover, url));
+                    }
+                    if ops::art_path(game, system, ArtKind::Logo).is_some()
+                        && let Some(url) = result.logo_url(&system.id)
+                        && ui.button("Use logo from this result").clicked()
+                    {
+                        art = Some((ArtKind::Logo, url));
+                    }
+                    if ops::art_path(game, system, ArtKind::Background).is_some() {
+                        for (label, url) in result.background_urls(&system.id) {
+                            if ui.button(format!("Use {label} as background")).clicked() {
+                                art = Some((ArtKind::Background, url));
+                            }
+                        }
+                    }
                 }
                 let values = metadata_values(result);
                 let has_fields = values.iter().any(Option::is_some);
@@ -1106,7 +1120,7 @@ impl Manager {
                 }
             }
         }
-        if let Some(url) = cover
+        if let Some((kind, url)) = art
             && self.leave_game()
         {
             let Some(system) = self
@@ -1122,7 +1136,7 @@ impl Manager {
             else {
                 return;
             };
-            self.set_art(ctx, game.clone(), system, ArtKind::Cover, move || {
+            self.set_art(ctx, game.clone(), system, kind, move || {
                 services::fetch_art(&url).map_err(|error| error.to_string())
             });
         }

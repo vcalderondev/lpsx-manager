@@ -68,6 +68,12 @@ struct CatalogArt {
 struct CatalogMedia {
     #[serde(default)]
     cover: bool,
+    #[serde(default)]
+    logo: bool,
+    #[serde(default)]
+    background: Option<String>,
+    #[serde(default)]
+    art: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -87,7 +93,14 @@ pub struct SearchResult {
     pub description: Option<String>,
     #[serde(default)]
     pub score: f64,
-    boxart: Option<String>,
+    #[serde(default)]
+    pub boxart: Option<String>,
+    #[serde(default, rename = "titleScreen")]
+    pub title_screen: Option<String>,
+    #[serde(default)]
+    pub snap: Option<String>,
+    #[serde(default)]
+    pub logo: Option<String>,
     catalog: Option<CatalogArt>,
 }
 
@@ -111,6 +124,43 @@ impl SearchResult {
             )),
             _ => None,
         }
+    }
+
+    pub fn logo_url(&self, system: &str) -> Option<Url> {
+        if let Some(catalog) = &self.catalog {
+            if catalog.media.logo {
+                return Some(media_url(&[&catalog.system, &catalog.id, "logo.webp"]));
+            }
+        }
+        if self.source == "libretro" {
+            return self.logo.as_deref().map(|name| {
+                service_url(
+                    "/services/thumb",
+                    &[("system", system), ("kind", "logo"), ("name", name)],
+                )
+            });
+        }
+        None
+    }
+
+    pub fn background_urls(&self, _system: &str) -> Vec<(String, Url)> {
+        let Some(catalog) = &self.catalog else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if catalog.media.background.is_some() {
+            out.push((
+                "Title screen".to_owned(),
+                media_url(&[&catalog.system, &catalog.id, "background.jpg"]),
+            ));
+        }
+        if catalog.media.art {
+            out.push((
+                "Official art".to_owned(),
+                media_url(&[&catalog.system, &catalog.id, "art.jpg"]),
+            ));
+        }
+        out
     }
 }
 
@@ -585,5 +635,15 @@ mod tests {
             "Test & Other"
         );
         assert!(fetch_art(&Url::parse("https://example.org/image.png").unwrap()).is_err());
+    }
+
+    #[test]
+    fn exposes_catalog_logo_and_background_candidates() {
+        let catalog: SearchResult = serde_json::from_str(
+            r#"{"source":"catalog","id":"catalog:1","name":"Test","title":"Test","catalog":{"system":"psx","id":"game","media":{"cover":true,"logo":true,"background":"frame","art":true}}}"#,
+        )
+        .unwrap();
+        assert!(catalog.logo_url("psx").is_some());
+        assert_eq!(catalog.background_urls("psx").len(), 2);
     }
 }

@@ -20,7 +20,8 @@ cargo test --locked
 Open the root folder of an LPSX USB library. The app reads current and legacy
 system layouts, lists titles by platform, and highlights missing game files.
 Search by title, serial, or publisher. Choose a game to edit its information,
-select local cover art, or search the online catalog for metadata and covers.
+select local cover art, or search the online catalog for metadata, covers,
+logos and backgrounds.
 Choose individual fields or **Select all** before copying them into the editor.
 
 - **Save to USB** writes the edited information while preserving unrelated INI
