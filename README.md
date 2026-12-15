@@ -32,7 +32,10 @@ cargo test --locked
 
 Open the root folder of an LPSX USB library. The app reads current and legacy
 system layouts, lists titles by platform, and highlights missing game files.
-Search by title, serial, or publisher. Choose a game to edit its information,
+The library starts in **All**: a compact list of every game across the stick,
+with its platform, and search by title, serial and publisher covers the whole
+library. The platform tabs filter that same search; choosing one shows its cover
+grid. Choose a game to edit its information,
 select local cover art, or search the online catalog for metadata, covers,
 logos and backgrounds. The selected game opens in **Details** and **Artwork**
 tabs with a metadata summary always visible in the header. Artwork shows
