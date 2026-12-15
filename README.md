@@ -35,7 +35,10 @@ system layouts, lists titles by platform, and highlights missing game files.
 Search by title, serial, or publisher. Choose a game to edit its information,
 select local cover art, or search the online catalog for metadata, covers,
 logos and backgrounds. The selected game opens in **Details** and **Artwork**
-tabs; online lookup and USB files stay collapsed until needed.
+tabs with a metadata summary always visible in the header. Artwork shows
+previews of every image already on the stick — cover, background, disc/cartridge
+and logo — and a placeholder where one is missing. Online lookup and USB files
+stay collapsed until needed.
 Choose individual fields or **Select all** before copying them into the editor.
 The platform tabs, toolbar and grid are virtualized: the app only paints rows
 that are on screen and loads cover thumbnails for visible cards on worker
@@ -97,7 +100,7 @@ There are no public native builds yet. The previous desktop manager is retired.
 - `src/app.rs` contains the native screens and background work.
 - `src/theme.rs` holds the native palette, glass tokens, fonts and control styling.
 - `src/ui.rs` holds the reusable buttons, icons, tabs, chips, cards and headers.
-- `src/thumbs.rs` decodes visible cover thumbnails asynchronously and keeps a bounded cache.
+- `src/thumbs.rs` decodes visible covers and editor artwork previews asynchronously and keeps a bounded cache.
 - `src/library.rs` reads the USB layouts and verifies file writes.
 - `src/ops.rs` adds, removes and edits games and their artwork.
 - `src/images.rs` converts artwork to the formats the console reads.
