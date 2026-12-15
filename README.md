@@ -1,13 +1,15 @@
-# LPSX Manager for Windows
+# LPSX Manager
 
 Manage the USB library, artwork, and installation of LPSX for PlayStation Classic.
 
-Download the [latest Windows x64 release](https://github.com/vcalderondev/lpsx-manager/releases/latest).
-Choose **Setup** for the Windows installation wizard, or **Portable ZIP** to run the app
-from an extracted folder. Each release includes a checksum file and its corresponding
-application source under GPL-3.0.
+Download the [latest release](https://github.com/vcalderondev/lpsx-manager/releases/latest).
 
-The Windows downloads are unsigned. Microsoft Defender SmartScreen may show a warning,
-and managed device policies can block them.
+- **Windows x64** — run Setup to install for the current user, or extract the portable ZIP
+  and run `LPSXManager.exe`. Microsoft Defender SmartScreen may warn because the files
+  are unsigned.
+- **Linux x64** — extract the portable archive and run `lpsx-manager` from the extracted
+  folder.
 
-[Visit lpsx.dev](https://lpsx.dev/) · [Support](https://vcalderon.dev/)
+The release includes checksums and corresponding application source under GPL-3.0.
+
+[Web downloads](https://lpsx.dev/downloads) · [Support](https://vcalderon.dev/)
