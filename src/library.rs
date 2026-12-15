@@ -1,3 +1,4 @@
+use crate::eris;
 use encoding_rs::WINDOWS_1252;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,23 +21,36 @@ pub struct Metadata {
 #[derive(Clone, Debug)]
 pub struct Game {
     pub key: String,
+    pub system: String,
     pub metadata: Metadata,
     pub cover: Option<PathBuf>,
     pub cover_target: Option<PathBuf>,
+    pub background: Option<PathBuf>,
+    pub media_art: Option<PathBuf>,
+    pub logo: Option<PathBuf>,
     pub dir: PathBuf,
     pub ini: PathBuf,
+    pub description: PathBuf,
     pub content: Vec<PathBuf>,
+    pub discs: Vec<String>,
+    pub folder: Option<String>,
+    pub stem: Option<String>,
+    pub exec: Option<String>,
     pub serial: String,
     pub missing_content: bool,
     pub native: bool,
-    description: PathBuf,
-    layout: Layout,
+    pub layout: Layout,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct System {
     pub id: String,
     pub name: String,
+    pub dir: PathBuf,
+    pub layout: Layout,
+    pub extensions: Vec<String>,
+    pub media_art: String,
+    pub origin: Origin,
     pub games: Vec<Game>,
 }
 
@@ -50,10 +64,17 @@ pub struct Library {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Layout {
+pub enum Layout {
     PlayStation,
     Files,
     Apps,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Lpsx,
+    Eris,
+    Default,
 }
 
 struct Declaration {
@@ -63,6 +84,8 @@ struct Declaration {
     layout: Layout,
     dir: PathBuf,
     extensions: Vec<String>,
+    media_art: String,
+    origin: Origin,
     ports: Vec<PathBuf>,
 }
 
@@ -120,6 +143,8 @@ impl Library {
             layout: Layout::PlayStation,
             dir: "games".into(),
             extensions: extensions("cue,pbp,chd,m3u"),
+            media_art: "disc".into(),
+            origin: Origin::Eris,
             ports: Vec::new(),
         };
         let has_games = checked(&library.root, &legacy.dir).is_ok_and(|p| p.is_dir());
@@ -149,6 +174,8 @@ impl Library {
                     layout: Layout::Files,
                     dir: path,
                     extensions: recognized.into_iter().collect(),
+                    media_art: "cart".into(),
+                    origin: Origin::Lpsx,
                     ports: Vec::new(),
                 });
             }
@@ -173,6 +200,11 @@ impl Library {
             library.systems.push(System {
                 id: declaration.id,
                 name: declaration.name,
+                dir: declaration.dir,
+                layout: declaration.layout,
+                extensions: declaration.extensions,
+                media_art: declaration.media_art,
+                origin: declaration.origin,
                 games,
             });
         }
@@ -211,9 +243,42 @@ impl Library {
         Ok(bytes)
     }
 
+    pub fn file_len(&self, relative: &Path) -> Result<Option<u64>, String> {
+        let target = checked(&self.root, relative)?;
+        match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_file() && !redirected(&meta) => Ok(Some(meta.len())),
+            Ok(_) => Err(format!("{} is not a regular file", relative.display())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    pub fn file_hash(&self, relative: &Path) -> Result<Option<String>, String> {
+        let target = checked(&self.root, relative)?;
+        let meta = match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_file() && !redirected(&meta) => meta,
+            Ok(_) => return Err(format!("{} is not a regular file", relative.display())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        let _ = meta;
+        let mut file = fs::File::open(target).map_err(|error| error.to_string())?;
+        let mut digest = Sha256::new();
+        let mut buffer = vec![0_u8; 1024 * 1024];
+        loop {
+            let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
+            if read == 0 {
+                break;
+            }
+            digest.update(&buffer[..read]);
+        }
+        Ok(Some(format!("{:x}", digest.finalize())))
+    }
+
     pub fn write_verified(&self, relative: &Path, bytes: &[u8]) -> Result<(), String> {
         let target = checked(&self.root, relative)?;
         let parent = target.parent().ok_or("The file has no parent directory.")?;
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         let mut staging = NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
         staging
             .write_all(bytes)
@@ -233,17 +298,80 @@ impl Library {
         Ok(())
     }
 
-    pub fn save_metadata(&self, game: &Game, info: &Metadata) -> Result<(), String> {
-        if game.layout == Layout::PlayStation && game.dir.parent() == Some(Path::new("games")) {
-            let db = self
-                .root
-                .join("project_eris/etc/project_eris/SYS/databases/regional.db");
-            match fs::symlink_metadata(db) {
-                Ok(_) => return Err("Use the web administrator to edit this Project Eris game. Its regional.db must be updated alongside Game.ini.".into()),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("Could not check the Project Eris database: {error}")),
+    /// Create a stick folder, checking every component like any other write.
+    pub fn create_dir(&self, relative: &Path) -> Result<(), String> {
+        let target = checked(&self.root, relative)?;
+        fs::create_dir_all(target).map_err(|error| error.to_string())
+    }
+
+    /// Remove a file or a folder (with its contents) under the selected stick.
+    pub fn remove(&self, relative: &Path, recursive: bool) -> Result<(), String> {
+        let target = checked(&self.root, relative)?;
+        let meta = match fs::symlink_metadata(&target) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        };
+        let result = if meta.is_dir() {
+            if recursive {
+                fs::remove_dir_all(&target)
+            } else {
+                fs::remove_dir(&target)
             }
+        } else {
+            fs::remove_file(&target)
+        };
+        result.map_err(|error| error.to_string())
+    }
+
+    /// Copy a file from the computer to the stick, streaming, then verify its SHA-256
+    /// by reading the stick back.
+    pub fn copy_verified(&self, relative: &Path, source: &Path) -> Result<(), String> {
+        let target = checked(&self.root, relative)?;
+        let parent = target.parent().ok_or("The file has no parent directory.")?;
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        let mut staging = NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+        let mut input = fs::File::open(source).map_err(|error| error.to_string())?;
+        let mut buffer = vec![0_u8; 1024 * 1024];
+        let mut digest = Sha256::new();
+        loop {
+            let read = input.read(&mut buffer).map_err(|error| error.to_string())?;
+            if read == 0 {
+                break;
+            }
+            digest.update(&buffer[..read]);
+            staging
+                .write_all(&buffer[..read])
+                .map_err(|error| error.to_string())?;
         }
+        staging
+            .as_file()
+            .sync_all()
+            .map_err(|error| error.to_string())?;
+        if checked(&self.root, relative)? != target {
+            return Err("The USB file path changed before the copy completed.".into());
+        }
+        staging
+            .persist(&target)
+            .map_err(|error| error.to_string())?;
+        let mut written = fs::File::open(&target).map_err(|error| error.to_string())?;
+        let mut check = Sha256::new();
+        loop {
+            let read = written
+                .read(&mut buffer)
+                .map_err(|error| error.to_string())?;
+            if read == 0 {
+                break;
+            }
+            check.update(&buffer[..read]);
+        }
+        if digest.finalize() != check.finalize() {
+            return Err(format!("Verification failed for {}", relative.display()));
+        }
+        Ok(())
+    }
+
+    pub fn save_metadata(&self, game: &Game, info: &Metadata) -> Result<(), String> {
         if info.title.trim().is_empty() {
             return Err("Enter a title.".into());
         }
@@ -290,11 +418,14 @@ impl Library {
                 )),
             };
         }
+        if game.layout == Layout::PlayStation {
+            eris::update(&self.root, game, info)?;
+        }
         Ok(())
     }
 }
 
-fn checked(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+pub(crate) fn checked(root: &Path, relative: &Path) -> Result<PathBuf, String> {
     if relative.as_os_str().is_empty() {
         return Err("An empty path does not identify a USB file.".into());
     }
@@ -475,6 +606,15 @@ fn declaration(text: &str, fallback: &str) -> Option<Declaration> {
     } else {
         ""
     };
+    let media_art = get("media", "media_art")
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if layout == Layout::PlayStation {
+                "disc".into()
+            } else {
+                "cart".into()
+            }
+        });
     Some(Declaration {
         id: id.into(),
         name: get("system", "name").unwrap_or(id).into(),
@@ -484,6 +624,8 @@ fn declaration(text: &str, fallback: &str) -> Option<Declaration> {
         layout,
         dir,
         extensions: extensions(get("library", "extensions").unwrap_or(fallback_extensions)),
+        media_art,
+        origin: Origin::Lpsx,
         ports,
     })
 }
@@ -536,6 +678,14 @@ fn defaults() -> Vec<Declaration> {
         },
         dir: PathBuf::from("games").join(id),
         extensions: extensions(exts),
+        media_art: if id == "psx" {
+            "disc".into()
+        } else if id == "arcade" {
+            "flyer".into()
+        } else {
+            "cart".into()
+        },
+        origin: Origin::Default,
         ports: vec![PathBuf::from("games").join(format!("{id}-native"))],
     })
     .collect()
@@ -592,6 +742,11 @@ fn scan_folder(
     native: bool,
 ) -> Result<Option<Game>, String> {
     let files = indexed_files(root, dir)?;
+    let find = |names: &[&str]| -> Option<PathBuf> {
+        names
+            .iter()
+            .find_map(|name| files.get(&name.to_lowercase()).cloned())
+    };
     let ini_name = if layout == Layout::Apps {
         "app.ini"
     } else {
@@ -608,35 +763,46 @@ fn scan_folder(
     let mut metadata = read_metadata(&text, optional_text(root, &description));
     let name = dir.file_name().and_then(|s| s.to_str()).unwrap_or_default();
     let mut disc = "";
+    let mut discs = Vec::new();
+    let mut exec = None;
     let missing_content;
     let cover_target;
     let mut serial = String::new();
     let content;
+    let background;
+    let media_art;
+    let logo;
     if layout == Layout::Apps {
         if metadata.publisher.is_empty() {
             metadata.publisher = value(&text, "Author").unwrap_or("").to_owned();
         }
-        let exec = value(&text, "Exec")
+        exec = Some(value(&text, "Exec").unwrap_or("").trim().to_owned());
+        let program = value(&text, "Exec")
             .and_then(console_path)
             .map(|relative| dir.join(relative));
-        missing_content = !exec
+        missing_content = !program
             .as_ref()
-            .is_some_and(|exec| checked(root, exec).is_ok_and(|file| file.is_file()));
-        content = exec.into_iter().collect();
+            .is_some_and(|program| checked(root, program).is_ok_and(|file| file.is_file()));
+        content = program.into_iter().collect();
         cover_target = Some(
             files
                 .get("icon.png")
                 .cloned()
                 .unwrap_or_else(|| dir.join("icon.png")),
         );
+        background = find(&["background.jpg", "background.png", "bg.jpg", "bg.png"])
+            .map(|path| root.join(path));
+        media_art = None;
+        logo = None;
     } else {
-        let discs: Vec<_> = value(&text, "Discs")
+        discs = value(&text, "Discs")
             .unwrap_or("")
             .split(',')
             .map(str::trim)
             .filter(|disc| !disc.is_empty())
+            .map(str::to_owned)
             .collect();
-        disc = discs.first().copied().unwrap_or_default();
+        disc = discs.first().map(String::as_str).unwrap_or("");
         let valid_cover_name =
             !disc.is_empty() && !disc.contains(['/', '\\', ':']) && !disc.ends_with('.');
         cover_target = valid_cover_name.then(|| {
@@ -667,6 +833,14 @@ fn scan_folder(
             .find_map(|name| find_serial(name))
             .or_else(|| files.keys().find_map(|name| find_serial(name)))
             .unwrap_or_default();
+        background = find(&["background.jpg", "background.png", "bg.jpg", "bg.png"])
+            .map(|path| root.join(path));
+        media_art = find(&[
+            &format!("{}.png", system.media_art),
+            &format!("{}.jpg", system.media_art),
+        ])
+        .map(|path| root.join(path));
+        logo = find(&["logo.png"]).map(|path| root.join(path));
     }
     if metadata.title.is_empty() {
         metadata.title = if disc.is_empty() {
@@ -676,9 +850,7 @@ fn scan_folder(
         };
     }
     let cover = if layout == Layout::Apps {
-        ["icon.png", "cover.png", "cover.jpg"]
-            .into_iter()
-            .find_map(|name| files.get(name).map(|path| root.join(path)))
+        find(&["icon.png", "cover.png", "icon.jpg", "cover.jpg"]).map(|path| root.join(path))
     } else {
         cover_target
             .as_ref()
@@ -687,16 +859,24 @@ fn scan_folder(
     };
     Ok(Some(Game {
         key: format!("{}:{}", system.id, dir.display()),
+        system: system.id.clone(),
         metadata,
         cover,
         cover_target,
+        background,
+        media_art,
+        logo,
         dir: dir.into(),
         ini: ini.clone(),
+        description,
         content,
+        discs,
+        folder: Some(name.to_owned()),
+        stem: None,
+        exec,
         serial,
         missing_content,
         native,
-        description,
         layout,
     }))
 }
@@ -734,18 +914,43 @@ fn scan_file(
             .get(&format!("{stem}.{ext}").to_lowercase())
             .map(|file| root.join(file))
     });
+    let find_art = |suffixes: &[String]| -> Option<PathBuf> {
+        suffixes.iter().find_map(|suffix| {
+            let name = format!("{stem}{suffix}");
+            files
+                .get(&name.to_lowercase())
+                .cloned()
+                .map(|path| root.join(path))
+        })
+    };
     Some(Game {
         key: format!("{}:{}", system.id, path.display()),
+        system: system.id.clone(),
         metadata,
         cover,
         cover_target,
+        background: find_art(&[
+            "-background.jpg".into(),
+            "-background.png".into(),
+            "-bg.jpg".into(),
+            "-bg.png".into(),
+        ]),
+        media_art: find_art(&[
+            format!("-{}.png", system.media_art),
+            format!("-{}.jpg", system.media_art),
+        ]),
+        logo: find_art(&["-logo.png".into()]),
         dir: dir.into(),
         ini,
+        description,
         content: vec![path.into()],
+        discs: Vec::new(),
+        folder: None,
+        stem: Some(stem.to_owned()),
+        exec: None,
         serial: find_serial(stem).unwrap_or_default(),
         missing_content: false,
         native: false,
-        description,
         layout: Layout::Files,
     })
 }
@@ -970,29 +1175,47 @@ mod tests {
     }
 
     #[test]
-    fn leaves_legacy_metadata_alone_when_eris_uses_its_database() {
+    fn updates_legacy_metadata_and_the_eris_database() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let ini = b"[Game]\nTitle=Original\n";
+        let ini = b"[Game]\nTitle=Original\nDiscs=SLUS-00001\n";
         put(root, "games/1/Game.ini", ini);
-        put(
-            root,
-            "project_eris/etc/project_eris/SYS/databases/regional.db",
-            b"database",
-        );
+        let db_path = root.join(eris::ERIS_DB);
+        fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let connection = rusqlite::Connection::open(&db_path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE \"MENU_ENTRIES\" (\"GAME_ID\" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, \"GAME_TITLE_STRING\" TEXT NULL, \"PUBLISHER_NAME\" TEXT NULL, \"RELEASE_YEAR\" INTEGER NOT NULL, \"PLAYERS\" INTEGER NOT NULL, \"RATING_IMAGE\" TEXT NULL, \"GAME_MANUAL_QR_IMAGE\" TEXT NULL, \"LINK_GAME_ID\" TEXT NULL, \"POSITION\" INTEGER NULL);
+                 CREATE TABLE \"DISC\" (\"DISC_ID\" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, \"GAME_ID\" INTEGER NOT NULL, \"DISC_NUMBER\" INTEGER NOT NULL, \"BASENAME\" TEXT NULL);
+                 INSERT INTO MENU_ENTRIES (GAME_ID, GAME_TITLE_STRING, PUBLISHER_NAME, RELEASE_YEAR, PLAYERS) VALUES (1,'Original','Old',1996,1);
+                 INSERT INTO DISC (GAME_ID, DISC_NUMBER, BASENAME) VALUES (1,1,'SLUS-00001');",
+            )
+            .unwrap();
+        drop(connection);
         let library = Library::open(root).unwrap();
         let game = &library.systems[0].games[0];
         let info = Metadata {
             title: "Edited".into(),
+            publisher: "Studio".into(),
+            year: "2001".into(),
+            players: "2".into(),
             ..game.metadata.clone()
         };
+        library.save_metadata(game, &info).unwrap();
         assert!(
-            library
-                .save_metadata(game, &info)
-                .unwrap_err()
-                .contains("regional.db")
+            fs::read_to_string(root.join("games/1/Game.ini"))
+                .unwrap()
+                .contains("Title=Edited")
         );
-        assert_eq!(fs::read(root.join("games/1/Game.ini")).unwrap(), ini);
+        let connection = rusqlite::Connection::open(&db_path).unwrap();
+        let row: (String, String, i64, i64) = connection
+            .query_row(
+                "SELECT GAME_TITLE_STRING, PUBLISHER_NAME, RELEASE_YEAR, PLAYERS FROM MENU_ENTRIES WHERE GAME_ID=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("Edited".into(), "Studio".into(), 2001, 2));
     }
 
     #[cfg(unix)]

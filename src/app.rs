@@ -1,12 +1,13 @@
 use crate::{
-    library::{Game, Library, Metadata},
-    services,
+    images::ArtKind,
+    library::{Game, Layout, Library, Metadata, System},
+    ops, services,
 };
 use eframe::egui::{self, Color32, Context, FontData, FontDefinitions, FontFamily, RichText};
-use image::{DynamicImage, ImageFormat, ImageReader, Limits};
+use image::{DynamicImage, ImageReader, Limits};
 use std::{
     io::{Cursor, Read},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc},
     thread,
 };
@@ -51,6 +52,7 @@ pub struct Manager {
     status: String,
     error: bool,
     confirm_close: bool,
+    confirm_remove: Option<Game>,
 }
 
 impl Manager {
@@ -98,6 +100,7 @@ impl Manager {
             status: String::new(),
             error: false,
             confirm_close: false,
+            confirm_remove: None,
         }
     }
 
@@ -236,6 +239,48 @@ impl Manager {
         }
     }
 
+    fn add_game(&mut self, ctx: &Context, system: System) {
+        let paths = if system.layout == Layout::Apps {
+            rfd::FileDialog::new()
+                .set_title("Choose the app folder")
+                .pick_folder()
+                .map(|path| vec![path])
+        } else {
+            rfd::FileDialog::new()
+                .set_title("Choose the game files")
+                .pick_files()
+        };
+        let Some(paths) = paths.filter(|paths| !paths.is_empty()) else {
+            return;
+        };
+        let metadata = Metadata {
+            title: default_title(&system, &paths),
+            ..Metadata::default()
+        };
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let root = library.root.clone();
+        self.start(ctx, "Adding to the USB stick…", move || {
+            match system.layout {
+                Layout::Apps => {
+                    ops::add_app_folder(&library, &system, &paths[0], &metadata)?;
+                }
+                Layout::PlayStation => {
+                    ops::add_psc_game(&library, &system, &paths, &metadata)?;
+                }
+                Layout::Files => {
+                    ops::add_files_game(&library, &system, &paths)?;
+                }
+            }
+            Ok(Loaded::Library {
+                library: Library::open(root)?,
+                selected: None,
+                notice: "Added. Select the new entry to edit its information.".into(),
+            })
+        });
+    }
+
     fn select(&mut self, ctx: &Context, key: Option<String>) {
         self.selected = key;
         let game = self.selected_game().cloned();
@@ -277,30 +322,63 @@ impl Manager {
         });
     }
 
-    fn replace_cover(
+    fn set_art(
         &mut self,
         ctx: &Context,
         game: Game,
+        system: System,
+        kind: ArtKind,
         source: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
     ) {
         let Some(library) = self.library.clone() else {
             return;
         };
-        let Some(destination) = game.cover_target else {
+        let root = library.root.clone();
+        self.start(
+            ctx,
+            &format!("Writing {}…", kind.label().to_lowercase()),
+            move || {
+                let data = source()?;
+                ops::set_art(&library, &system, &game, kind, &data)?;
+                Ok(Loaded::Library {
+                    library: Library::open(root)?,
+                    selected: Some(game.key),
+                    notice: format!("{} saved and verified.", kind.label()),
+                })
+            },
+        );
+    }
+
+    fn remove_art(&mut self, ctx: &Context, game: Game, kind: ArtKind) {
+        let Some(library) = self.library.clone() else {
             return;
         };
-        self.start(ctx, "Writing cover…", move || {
-            let data = source()?;
-            let image = decode_art(&data)?.thumbnail(512, 512);
-            let mut output = Cursor::new(Vec::new());
-            image
-                .write_to(&mut output, ImageFormat::Png)
-                .map_err(|error| error.to_string())?;
-            library.write_verified(&destination, &output.into_inner())?;
+        let root = library.root.clone();
+        self.start(
+            ctx,
+            &format!("Removing {}…", kind.label().to_lowercase()),
+            move || {
+                ops::remove_art(&library, &game, kind)?;
+                Ok(Loaded::Library {
+                    library: Library::open(root)?,
+                    selected: Some(game.key),
+                    notice: format!("{} removed.", kind.label()),
+                })
+            },
+        );
+    }
+
+    fn delete_game(&mut self, ctx: &Context, game: Game, system: System) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let root = library.root.clone();
+        self.start(ctx, "Removing game…", move || {
+            ops::delete_game(&library, &system, &game)?;
             Ok(Loaded::Library {
-                library: Library::open(&library.root)?,
-                selected: Some(game.key),
-                notice: "Cover saved and verified.".into(),
+                library: Library::open(root)?,
+                selected: None,
+                notice: "Game removed from the USB stick.".into(),
             })
         });
     }
@@ -424,6 +502,28 @@ impl Manager {
             return;
         }
 
+        let mut add_system = None;
+        ui.horizontal(|ui| {
+            let label = if active.layout == Layout::Apps {
+                "Add app"
+            } else {
+                "Add game"
+            };
+            if ui
+                .add_enabled(
+                    self.pending.is_none() && self.selected.is_none(),
+                    egui::Button::new(label),
+                )
+                .clicked()
+            {
+                add_system = Some(active.clone());
+            }
+        });
+        if let Some(system) = add_system {
+            self.add_game(ctx, system);
+            return;
+        }
+
         ui.add(
             egui::TextEdit::singleline(&mut self.filter)
                 .hint_text("Search by title, serial or publisher"),
@@ -469,6 +569,16 @@ impl Manager {
     }
 
     fn editor(&mut self, ctx: &Context, game: Game) {
+        let system = self
+            .library
+            .as_ref()
+            .and_then(|library| {
+                library
+                    .systems
+                    .iter()
+                    .find(|system| system.games.iter().any(|item| item.key == game.key))
+            })
+            .cloned();
         egui::SidePanel::right("editor")
             .default_width(362.0)
             .width_range(300.0..=470.0)
@@ -487,22 +597,50 @@ impl Manager {
                             if let Some(cover) = &self.cover {
                                 ui.add(egui::Image::new(cover).max_size(egui::vec2(184.0, 144.0)));
                             }
-                            if game.cover_target.is_some()
-                                && ui.button("Choose cover image").clicked()
-                                && self.leave_game()
-                                && let Some(path) = rfd::FileDialog::new()
-                                    .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-                                    .pick_file()
-                            {
-                                self.replace_cover(ctx, game.clone(), move || {
-                                    let file = std::fs::File::open(path)
-                                        .map_err(|error| error.to_string())?;
-                                    let mut bytes = Vec::new();
-                                    file.take(MAX_ART_BYTES as u64 + 1)
-                                        .read_to_end(&mut bytes)
-                                        .map_err(|error| error.to_string())?;
-                                    Ok(bytes)
+                            if let Some(system) = &system {
+                                ui.horizontal_wrapped(|ui| {
+                                    for kind in [
+                                        ArtKind::Cover,
+                                        ArtKind::Background,
+                                        ArtKind::MediaArt,
+                                        ArtKind::Logo,
+                                    ] {
+                                        if ops::art_path(&game, system, kind).is_none() {
+                                            continue;
+                                        }
+                                        if ui.button(format!("Set {}…", kind.label())).clicked()
+                                            && self.leave_game()
+                                            && let Some(path) = rfd::FileDialog::new()
+                                                .add_filter(
+                                                    "Images",
+                                                    &["png", "jpg", "jpeg", "webp"],
+                                                )
+                                                .pick_file()
+                                        {
+                                            self.set_art(
+                                                ctx,
+                                                game.clone(),
+                                                system.clone(),
+                                                kind,
+                                                move || read_image(&path),
+                                            );
+                                        }
+                                        if ops::has_art(&game, kind)
+                                            && ui
+                                                .button(format!(
+                                                    "Remove {}",
+                                                    kind.label().to_lowercase()
+                                                ))
+                                                .clicked()
+                                            && self.leave_game()
+                                        {
+                                            self.remove_art(ctx, game.clone(), kind);
+                                        }
+                                    }
                                 });
+                            }
+                            if ui.button("Remove game from USB").clicked() && self.leave_game() {
+                                self.confirm_remove = Some(game.clone());
                             }
                             ui.separator();
                             text_field(ui, "Title", &mut self.draft.title);
@@ -589,7 +727,8 @@ impl Manager {
                         .find(|system| system.games.iter().any(|item| item.key == game.key))
                 });
                 if let Some(url) = system.and_then(|system| result.cover_url(&system.id))
-                    && game.cover_target.is_some()
+                    && system
+                        .is_some_and(|system| ops::art_path(game, system, ArtKind::Cover).is_some())
                     && ui.button("Use cover from this result").clicked()
                 {
                     cover = Some(url);
@@ -651,7 +790,20 @@ impl Manager {
         if let Some(url) = cover
             && self.leave_game()
         {
-            self.replace_cover(ctx, game.clone(), move || {
+            let Some(system) = self
+                .library
+                .as_ref()
+                .and_then(|library| {
+                    library
+                        .systems
+                        .iter()
+                        .find(|system| system.games.iter().any(|item| item.key == game.key))
+                })
+                .cloned()
+            else {
+                return;
+            };
+            self.set_art(ctx, game.clone(), system, ArtKind::Cover, move || {
                 services::fetch_art(&url).map_err(|error| error.to_string())
             });
         }
@@ -701,10 +853,30 @@ impl Manager {
                 )
                 .clicked()
             {
+                let release = release.clone();
                 self.start(ctx, "Verifying the release manifest…", move || {
                     services::fetch_manifest(&release)
                         .map(Loaded::VerifiedManifest)
                         .map_err(|error| error.to_string())
+                });
+            }
+            if let Some(library) = self.library.clone()
+                && ui
+                    .add_enabled(
+                        self.pending.is_none() && release.manifest.is_some(),
+                        egui::Button::new("Install or update on this USB stick"),
+                    )
+                    .clicked()
+            {
+                let root = library.root.clone();
+                let selected = self.selected.clone();
+                self.start(ctx, "Installing or updating LPSX…", move || {
+                    let notice = crate::update::apply_update(&library, &release, |_, _| {})?;
+                    Ok(Loaded::Library {
+                        library: Library::open(root)?,
+                        selected,
+                        notice,
+                    })
                 });
             }
         } else if self.release_checked {
@@ -764,6 +936,53 @@ fn decode_art(data: &[u8]) -> Result<DynamicImage, String> {
     reader.decode().map_err(|error| error.to_string())
 }
 
+fn read_image(path: &Path) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_ART_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
+fn title_from_path(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    let base = stem.split(['(', '[']).next().unwrap_or(stem).trim();
+    if base.is_empty() {
+        stem.to_owned()
+    } else {
+        base.to_owned()
+    }
+}
+
+fn default_title(system: &System, paths: &[PathBuf]) -> String {
+    let first = match system.layout {
+        Layout::PlayStation => paths
+            .iter()
+            .find(|path| {
+                matches!(
+                    path.extension()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "m3u" | "cue" | "chd" | "pbp" | "iso"
+                )
+            })
+            .unwrap_or(&paths[0]),
+        Layout::Apps | Layout::Files => &paths[0],
+    };
+    let title = title_from_path(first);
+    if title.is_empty() {
+        "New game".into()
+    } else {
+        title
+    }
+}
+
 impl eframe::App for Manager {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.finish(ctx);
@@ -790,6 +1009,41 @@ impl eframe::App for Manager {
                     }
                 });
             });
+        }
+        if let Some(game) = self.confirm_remove.clone() {
+            let mut decision = 0;
+            egui::Modal::new(egui::Id::new("remove-game")).show(ctx, |ui| {
+                ui.heading("Remove this game from the USB stick?");
+                ui.label(format!(
+                    "{} and its files will be removed. Other games stay untouched.",
+                    game.metadata.title
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button("Keep game").clicked() {
+                        decision = 1;
+                    }
+                    if ui.button("Remove game").clicked() {
+                        decision = 2;
+                    }
+                });
+            });
+            if decision == 1 {
+                self.confirm_remove = None;
+            } else if decision == 2 {
+                self.confirm_remove = None;
+                if self.leave_game() {
+                    let system = self.library.as_ref().and_then(|library| {
+                        library
+                            .systems
+                            .iter()
+                            .find(|system| system.id == game.system)
+                            .cloned()
+                    });
+                    if let Some(system) = system {
+                        self.delete_game(ctx, game, system);
+                    }
+                }
+            }
         }
         self.navigation(ctx);
         self.usb_controls(ctx);

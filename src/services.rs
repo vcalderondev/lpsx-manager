@@ -352,7 +352,7 @@ pub struct ReleaseManifest {
     pub files: BTreeMap<String, ManifestFile>,
 }
 
-fn manifest_path(path: &str) -> Result<String> {
+pub(crate) fn manifest_path(path: &str) -> Result<String> {
     let path = path.trim_end_matches('/');
     if path.is_empty()
         || path.contains(['\\', ':', '\0'])
@@ -375,7 +375,7 @@ fn is_sha256(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn parse_manifest(text: &str) -> Result<ReleaseManifest> {
+pub(crate) fn parse_manifest(text: &str) -> Result<ReleaseManifest> {
     let mut manifest = ReleaseManifest::default();
     for line in text.lines() {
         if let Some(title) = line.strip_prefix('#') {
@@ -447,6 +447,63 @@ pub fn fetch_manifest(release: &Release) -> Result<Option<ReleaseManifest>> {
         return Err("The release manifest checksum did not match.".into());
     }
     parse_manifest(std::str::from_utf8(&data)?).map(Some)
+}
+
+/// Download a whole release asset through the public range endpoint.
+pub fn download_asset(
+    asset: &ReleaseAsset,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<Vec<u8>> {
+    let size = usize::try_from(asset.size)?;
+    if size == 0 {
+        return Err("The release asset is empty.".into());
+    }
+    let mut data = Vec::with_capacity(size);
+    let mut start = 0;
+    while start < size {
+        let end = (start + CHUNK_SIZE).min(size) - 1;
+        let mut url = service_url(
+            "/services/download",
+            &[
+                ("asset", &asset.id),
+                ("start", &start.to_string()),
+                ("end", &end.to_string()),
+            ],
+        );
+        if let Some(tag) = asset.tag.as_deref() {
+            url.query_pairs_mut()
+                .append_pair("tag", tag)
+                .append_pair("name", &asset.name);
+        }
+        let expected = end - start + 1;
+        let chunk = body(client()?.get(url).send()?, expected)?;
+        if chunk.len() != expected {
+            return Err("The release download was incomplete.".into());
+        }
+        data.extend(chunk);
+        on_progress(data.len() as u64, asset.size);
+        start += expected;
+    }
+    Ok(data)
+}
+
+pub fn format_manifest(manifest: &ReleaseManifest) -> String {
+    let mut lines = vec![format!(
+        "# {}",
+        if manifest.title.is_empty() {
+            "LPSX manifest 1"
+        } else {
+            &manifest.title
+        }
+    )];
+    lines.extend(manifest.directories.iter().map(|dir| format!("d {dir}")));
+    lines.extend(
+        manifest
+            .files
+            .iter()
+            .map(|(path, file)| format!("f {} {} {path}", file.sha256, file.size)),
+    );
+    lines.join("\n") + "\n"
 }
 
 #[cfg(test)]

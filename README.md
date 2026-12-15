@@ -23,25 +23,35 @@ Choose individual fields or **Select all** before copying them into the editor.
 
 - **Save to USB** writes the edited information while preserving unrelated INI
   entries. Cover writes use PNG and the filename expected by the console.
+- **Add game** copies selected disc or ROM files into the right platform folder
+  and writes the matching `Game.ini`. **Add app** imports a homebrew folder and
+  writes `app.ini` with a guessed `Exec=`. **Remove game** deletes the selected
+  game and its files without touching other games.
+- **Set cover**, **Set background**, **Set disc / cartridge** and **Set logo**
+  write each image at the size and format LPSX expects. Project Eris libraries
+  keep `regional.db` in sync when their game information changes.
 - **Reload** reads the selected library again. Use **Close** before removing it.
 - **Updates** looks up the latest console release and verifies its manifest when
-  a checksum is available.
+  a checksum is available. **Install or update on this USB stick** downloads the
+  release, verifies every file, and preserves settings, saves, games and edited
+  configuration files.
 
-The Rust build is a development preview. Project Eris libraries with a
-`regional.db` can be browsed. Use the web manager to edit the affected games
-so their database entries stay synchronized. Installation and incremental
-updates, migration, library repair, bulk tools, scenes and music, and the other
-workflows tracked by the workspace parity matrix are pending.
+The Rust build is a development preview. Library repair, bulk tools, migration,
+scenes and music, and the remaining workflows tracked by the workspace parity
+matrix are pending.
 
-## Current public downloads
+## Public builds
 
-The [download page](https://lpsx.dev/downloads) lists the current Windows and
-Linux releases. These builds are from the previous desktop implementation.
+There are no public native builds yet. The previous desktop manager is retired.
 
 ## Source layout
 
 - `src/app.rs` contains the native screens and background work.
 - `src/library.rs` reads the USB layouts and verifies file writes.
+- `src/ops.rs` adds, removes and edits games and their artwork.
+- `src/images.rs` converts artwork to the formats the console reads.
+- `src/eris.rs` keeps Project Eris' `regional.db` in sync.
+- `src/update.rs` installs and updates LPSX from published releases.
 - `src/services.rs` retrieves public metadata, covers, and release manifests.
 - `assets/` contains the LPSX mark and Outfit font. The font license is kept
   alongside the font.
