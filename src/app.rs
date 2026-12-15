@@ -214,6 +214,7 @@ pub struct Manager {
     view: View,
     library_mode: LibraryMode,
     editor_tab: EditorTab,
+    add_game_open: bool,
     library: Option<Arc<Library>>,
     platform: Option<String>,
     selected: Option<String>,
@@ -266,6 +267,7 @@ impl Manager {
             view: View::Library,
             library_mode: LibraryMode::Games,
             editor_tab: EditorTab::Details,
+            add_game_open: false,
             library: None,
             platform: None,
             selected: None,
@@ -573,6 +575,81 @@ impl Manager {
                 notice: "Added. Select the new entry to edit its information.".into(),
             })
         });
+    }
+
+    fn add_game_modal(&mut self, ctx: &Context) {
+        if !self.add_game_open {
+            return;
+        }
+        let Some(library) = self.library.clone() else {
+            self.add_game_open = false;
+            return;
+        };
+        let enabled = self.pending.is_none();
+        let mut chosen = None;
+        let mut cancel = false;
+        let response = egui::Modal::new(egui::Id::new("add-game-platform")).show(ctx, |ui| {
+            ui.set_width(430.0);
+            ui.label(
+                RichText::new("Add a game")
+                    .family(theme::semibold())
+                    .size(24.0)
+                    .color(theme::TEXT),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Choose the platform first. You will pick its files or folder next.")
+                    .size(14.0)
+                    .color(theme::TEXT_2),
+            );
+            ui.add_space(12.0);
+            egui::ScrollArea::vertical()
+                .id_salt("add-game-platform-list")
+                .max_height(360.0)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    for system in &library.systems {
+                        let count = system.games.len();
+                        let label = format!(
+                            "{} · {count} {}",
+                            system.name,
+                            if count == 1 { "game" } else { "games" }
+                        );
+                        let icon = if system.layout == Layout::PlayStation {
+                            ui::COMPACT_DISC
+                        } else {
+                            ui::SD_CARD
+                        };
+                        let button = egui::Button::new(ui::action_label(
+                            Some(icon),
+                            &label,
+                            theme::TEXT,
+                            13.0,
+                            14.0,
+                        ))
+                        .corner_radius(egui::CornerRadius::same(18))
+                        .min_size(egui::vec2(ui.available_width(), 36.0))
+                        .fill(theme::SURFACE_2)
+                        .stroke(egui::Stroke::new(1.0_f32, theme::LINE_STRONG));
+                        if ui.add_enabled(enabled, button).clicked() {
+                            chosen = Some(system.clone());
+                        }
+                    }
+                });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui::button(ui, None, "Cancel", true, false).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if cancel || response.should_close() {
+            self.add_game_open = false;
+        }
+        if let Some(system) = chosen {
+            self.add_game_open = false;
+            self.add_game(ctx, system);
+        }
     }
 
     fn select(&mut self, _ctx: &Context, key: Option<String>) {
@@ -1258,12 +1335,7 @@ impl Manager {
         }
 
         ui.add_space(4.0);
-        let add_label = if active.layout == Layout::Apps {
-            "Add app"
-        } else {
-            "Add game"
-        };
-        let mut add_system = None;
+        let mut add_game_open = false;
         if ui.available_width() >= 820.0 {
             ui.horizontal(|ui| {
                 let search_width = (ui.available_width() - 390.0).clamp(220.0, 440.0);
@@ -1281,13 +1353,13 @@ impl Manager {
                     if ui::button(
                         ui,
                         Some(ui::PLUS),
-                        add_label,
+                        "Add game",
                         self.pending.is_none() && self.selected.is_none(),
                         false,
                     )
                     .clicked()
                     {
-                        add_system = Some(active.clone());
+                        add_game_open = true;
                     }
                 });
             });
@@ -1298,13 +1370,13 @@ impl Manager {
                 if ui::button(
                     ui,
                     Some(ui::PLUS),
-                    add_label,
+                    "Add game",
                     self.pending.is_none() && self.selected.is_none(),
                     false,
                 )
                 .clicked()
                 {
-                    add_system = Some(active.clone());
+                    add_game_open = true;
                 }
             });
             ui.add_space(4.0);
@@ -1319,9 +1391,8 @@ impl Manager {
                     });
             });
         }
-        if let Some(system) = add_system {
-            self.add_game(ctx, system);
-            return;
+        if add_game_open {
+            self.add_game_open = true;
         }
 
         let (indices, counts) = self.visible_indices(active);
@@ -3598,6 +3669,7 @@ impl eframe::App for Manager {
                 }
             }
         }
+        self.add_game_modal(ctx);
         self.navigation(ctx);
         if self.view == View::Library
             && let Some(game) = self.selected_game().cloned()

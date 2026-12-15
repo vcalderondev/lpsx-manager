@@ -48,10 +48,11 @@ and the visible-game cache are shared by the library and its editor.
 
 - **Save to USB** writes the edited information while preserving unrelated INI
   entries. Cover writes use PNG and the filename expected by the console.
-- **Add game** copies selected disc or ROM files into the right platform folder
-  and writes the matching `Game.ini`. **Add app** imports a homebrew folder and
-  writes `app.ini` with a guessed `Exec=`. **Remove game** deletes the selected
-  game and its files without touching other games.
+- **Add game** first asks which platform on the stick it belongs to, then copies
+  the selected disc or ROM files into that folder and writes the matching
+  `Game.ini`. Choosing an app platform imports a homebrew folder and writes
+  `app.ini` with a guessed `Exec=`. **Remove game** deletes the selected game and
+  its files without touching other games.
 - **Set cover**, **Set background**, **Set disc / cartridge** and **Set logo**
   write each image at the size and format LPSX expects. Project Eris libraries
   keep `regional.db` in sync when their game information changes.
