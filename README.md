@@ -13,7 +13,8 @@ white type, Outfit, Font Awesome icons, the LPSX mark in the sidebar, rounded
 pill controls and cover cards. The interface is assembled from shared
 [`src/ui.rs`](src/ui.rs) components so every screen uses the same buttons,
 pills, tabs, chips, cards and headers. The sidebar has a scrollable body and a
-footer pinned to the bottom with lpsx.dev, a PayPal Donate button and LinkedIn.
+footer pinned to the bottom with lpsx.dev, a PayPal Donate button and
+vcalderon.dev.
 
 ```sh
 cargo run --locked
