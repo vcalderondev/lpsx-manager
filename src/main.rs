@@ -25,6 +25,7 @@ fn main() -> eframe::Result {
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(icon);
     }
+    let initial = std::env::args().nth(1).map(std::path::PathBuf::from);
 
     eframe::run_native(
         "LPSX Manager",
@@ -32,6 +33,12 @@ fn main() -> eframe::Result {
             viewport,
             ..Default::default()
         },
-        Box::new(|context| Ok(Box::new(app::Manager::new(&context.egui_ctx)))),
+        Box::new(move |context| {
+            let mut manager = app::Manager::new(&context.egui_ctx);
+            if let Some(path) = initial {
+                manager.open_path(&context.egui_ctx, path);
+            }
+            Ok(Box::new(manager))
+        }),
     )
 }

@@ -13,6 +13,7 @@ white type, Outfit, a floating sidebar, rounded pill controls and cover cards.
 
 ```sh
 cargo run --locked
+cargo run --locked -- /path/to/stick   # open a stick right away
 cargo test --locked
 ```
 

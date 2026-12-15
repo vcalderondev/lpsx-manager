@@ -144,6 +144,11 @@ impl Manager {
         }
     }
 
+    /// Open a stick passed on the command line, useful during development.
+    pub fn open_path(&mut self, ctx: &Context, path: PathBuf) {
+        self.load_library(ctx, path, None);
+    }
+
     fn selected_game(&self) -> Option<&Game> {
         let library = self.library.as_ref()?;
         let selected = self.selected.as_deref()?;
@@ -623,6 +628,46 @@ impl Manager {
     }
 
     fn library_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
+        let Some(library) = self.library.clone() else {
+            ui.add_space(24.0);
+            let mut open = false;
+            egui::Frame::new()
+                .fill(theme::SURFACE)
+                .stroke(egui::Stroke::new(1.0_f32, theme::LINE))
+                .corner_radius(egui::CornerRadius::same(22))
+                .inner_margin(egui::Margin::same(28))
+                .show(ui, |ui| {
+                    ui.set_max_width(620.0);
+                    ui.label(
+                        RichText::new("LIBRARY MANAGER")
+                            .family(theme::medium())
+                            .size(12.0)
+                            .color(theme::TEXT_3),
+                    );
+                    ui.heading("Open your LPSX stick.");
+                    ui.label(
+                        "Plug the PlayStation Classic’s USB stick into this computer and choose its root folder — the one with lpsx/ and games/. Everything is read and written on your machine.",
+                    );
+                    ui.add_space(8.0);
+                    if ui
+                        .add_enabled(
+                            self.pending.is_none(),
+                            egui::Button::new(
+                                RichText::new("Open library").color(Color32::BLACK),
+                            )
+                            .fill(Color32::WHITE)
+                            .stroke(egui::Stroke::new(1.0_f32, Color32::WHITE)),
+                        )
+                        .clicked()
+                    {
+                        open = true;
+                    }
+                });
+            if open {
+                self.open_folder(ctx);
+            }
+            return;
+        };
         ui.label(
             RichText::new("LIBRARY")
                 .family(theme::medium())
@@ -630,17 +675,6 @@ impl Manager {
                 .color(theme::TEXT_3),
         );
         ui.heading("Library");
-        let Some(library) = self.library.clone() else {
-            ui.add_space(12.0);
-            ui.label("Choose the root folder of your PlayStation Classic USB drive.");
-            if ui
-                .add_enabled(self.pending.is_none(), egui::Button::new("Open library"))
-                .clicked()
-            {
-                self.open_folder(ctx);
-            }
-            return;
-        };
         if library.systems.is_empty() {
             ui.label("No supported library was found in this folder.");
             return;
