@@ -640,7 +640,7 @@ impl Manager {
             )
             .show(ctx, |ui| {
                 let available = ui.available_size();
-                let body_height = (available.y - 100.0).max(0.0);
+                let body_height = (available.y - 112.0).max(0.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(available.x, body_height),
                     egui::Layout::top_down(egui::Align::Min),
@@ -799,36 +799,45 @@ impl Manager {
                     },
                 );
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.label(
-                        RichText::new(concat!("LPSX Manager ", env!("CARGO_PKG_VERSION")))
-                            .size(11.5)
-                            .color(theme::TEXT_3),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
-                        ui::icon(ui, ui::GLOBE, 12.0, theme::TEXT_3);
-                        ui.hyperlink_to(
-                            RichText::new("lpsx.dev").size(13.0).color(theme::TEXT_3),
-                            "https://lpsx.dev",
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui::icon(ui, ui::GLOBE, 12.0, theme::TEXT_3);
+                            ui.hyperlink_to(
+                                RichText::new("lpsx.dev").size(13.0).color(theme::TEXT_3),
+                                "https://lpsx.dev",
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
+                                    if ui::small_button(ui, Some(ui::HEART), "Donate", true)
+                                        .on_hover_text("Support LPSX with a donation on PayPal")
+                                        .clicked()
+                                    {
+                                        ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                            "https://paypal.me/VictorCalderonOyarce",
+                                        ));
+                                    }
+                                },
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(RichText::new("Made by").size(11.5).color(theme::TEXT_3));
+                            ui.hyperlink_to(
+                                RichText::new("vcalderon.dev")
+                                    .size(11.5)
+                                    .color(theme::TEXT_3),
+                                "https://vcalderon.dev",
+                            );
+                        });
+                        ui.label(
+                            RichText::new(concat!("LPSX Manager ", env!("CARGO_PKG_VERSION")))
+                                .size(11.5)
+                                .color(theme::TEXT_3),
                         );
-                        if ui::small_primary_button(ui, Some(ui::HEART), "Donate", true)
-                            .on_hover_text("Support LPSX with a donation on PayPal")
-                            .clicked()
-                        {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(
-                                "https://paypal.me/VictorCalderonOyarce",
-                            ));
-                        }
-                        if ui::brand_icon_button(ui, ui::LINKEDIN, true)
-                            .on_hover_text("LinkedIn")
-                            .clicked()
-                        {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(
-                                "https://www.linkedin.com/in/vcalderondev/",
-                            ));
-                        }
                     });
                     ui.add_space(4.0);
                     ui.separator();
