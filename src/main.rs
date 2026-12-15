@@ -41,6 +41,8 @@ fn main() -> eframe::Result {
             let mut manager = app::Manager::new(&context.egui_ctx);
             if let Some(path) = initial {
                 manager.open_path(&context.egui_ctx, path);
+            } else {
+                manager.open_last_library(&context.egui_ctx);
             }
             Ok(Box::new(manager))
         }),

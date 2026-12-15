@@ -20,7 +20,9 @@ every screen uses the same buttons, pills, tabs, chips, cards and headers. The
 sidebar has a scrollable body and a footer pinned to the bottom with lpsx.dev, a
 PayPal Donate button and vcalderon.dev. The sidebar has two destinations:
 **Library**, the home for browsing and editing games, and **Tools**, a single hub
-for Library check, Bulk autocomplete, Backup, Migrate and Update LPSX.
+for Library check, Bulk autocomplete, Backup, Migrate and Update LPSX. The
+manager reopens the last stick on launch; a path passed to the command still
+wins.
 
 ```sh
 cargo run --locked

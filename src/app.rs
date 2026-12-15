@@ -297,6 +297,20 @@ impl Manager {
         self.load_library(ctx, path, None);
     }
 
+    /// Reopen the stick from the previous session when the app starts without a
+    /// path. A stale or missing folder is ignored and the welcome screen stays.
+    pub fn open_last_library(&mut self, ctx: &Context) {
+        if self.library.is_some() || self.pending.is_some() {
+            return;
+        }
+        let Some(path) = last_library_path() else {
+            return;
+        };
+        if is_stick_root(&path) {
+            self.load_library(ctx, path, None);
+        }
+    }
+
     fn selected_game(&self) -> Option<&Game> {
         let library = self.library.as_ref()?;
         let selected = self.selected.as_deref()?;
@@ -373,6 +387,7 @@ impl Manager {
                     self.gap_filter = GapFilter::All;
                     self.library_mode = LibraryMode::Games;
                 }
+                let root = library.root.clone();
                 self.library = Some(Arc::new(library));
                 self.library_generation = self.library_generation.wrapping_add(1);
                 self.list_cache = None;
@@ -383,6 +398,7 @@ impl Manager {
                 self.migration_plan = None;
                 self.music_rows = None;
                 self.thumbs.clear();
+                remember_library(&root);
             }
             Ok(Loaded::Search(matches)) => {
                 self.match_index = if matches.results.is_empty() {
@@ -3268,6 +3284,61 @@ fn library_summary(ui: &mut egui::Ui, library: &Library) {
     });
 }
 
+fn state_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("LPSX_MANAGER_STATE") {
+        return Some(PathBuf::from(dir));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("lpsx-manager")
+        })
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("lpsx-manager"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+            .map(|dir| dir.join("lpsx-manager"))
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        None
+    }
+}
+
+fn remember_library_in(dir: &Path, root: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join("last-library"), root.to_string_lossy().as_bytes())
+}
+
+fn remember_library(root: &Path) {
+    if let Some(dir) = state_dir() {
+        let _ = remember_library_in(&dir, root);
+    }
+}
+
+fn last_library_in(dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dir.join("last-library")).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| PathBuf::from(text))
+}
+
+fn last_library_path() -> Option<PathBuf> {
+    last_library_in(&state_dir()?)
+}
+
+fn is_stick_root(path: &Path) -> bool {
+    path.is_dir() && (path.join("lpsx").is_dir() || path.join("games").is_dir())
+}
+
 fn read_image(path: &Path) -> Result<Vec<u8>, String> {
     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
@@ -3571,5 +3642,18 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn remembers_the_last_library_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let stick = tmp.path().join("SONY");
+        std::fs::create_dir_all(stick.join("lpsx")).unwrap();
+        assert!(is_stick_root(&stick));
+        remember_library_in(&state, &stick).unwrap();
+        assert_eq!(last_library_in(&state), Some(stick));
+        std::fs::write(state.join("last-library"), b"  \n").unwrap();
+        assert!(last_library_in(&state).is_none());
     }
 }
