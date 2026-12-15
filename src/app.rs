@@ -31,6 +31,12 @@ enum LibraryMode {
     Music,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditorTab {
+    Details,
+    Artwork,
+}
+
 enum Loaded {
     Library {
         library: Library,
@@ -207,6 +213,7 @@ fn update_snapshot(progress: &Option<Arc<Mutex<UpdateProgress>>>) -> Option<Upda
 pub struct Manager {
     view: View,
     library_mode: LibraryMode,
+    editor_tab: EditorTab,
     library: Option<Arc<Library>>,
     platform: Option<String>,
     selected: Option<String>,
@@ -258,6 +265,7 @@ impl Manager {
         Self {
             view: View::Library,
             library_mode: LibraryMode::Games,
+            editor_tab: EditorTab::Details,
             library: None,
             platform: None,
             selected: None,
@@ -568,7 +576,11 @@ impl Manager {
     }
 
     fn select(&mut self, _ctx: &Context, key: Option<String>) {
+        let changed = self.selected != key;
         self.selected = key;
+        if changed {
+            self.editor_tab = EditorTab::Details;
+        }
         let game = self.selected_game().cloned();
         self.draft = game
             .as_ref()
@@ -1485,171 +1497,217 @@ impl Manager {
                     .inner_margin(egui::Margin::symmetric(18, 18)),
             )
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt(&game.key)
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(self.pending.is_none(), |ui| {
+                ui.add_enabled_ui(self.pending.is_none(), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
                             ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.horizontal(|ui| {
-                                        ui::icon(ui, ui::GAMEPAD, 12.0, theme::TEXT_3);
-                                        ui.label(
-                                            RichText::new("GAME")
-                                                .family(theme::medium())
-                                                .size(12.0)
-                                                .color(theme::TEXT_3),
-                                        );
-                                    });
-                                    ui.heading(&game.metadata.title);
-                                });
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui::small_button(
-                                            ui,
-                                            Some(ui::CLOSE),
-                                            "Close",
-                                            self.pending.is_none(),
-                                        )
-                                        .clicked()
-                                        {
-                                            close_editor = true;
-                                        }
-                                    },
+                                ui::icon(ui, ui::GAMEPAD, 12.0, theme::TEXT_3);
+                                ui.label(
+                                    RichText::new("GAME")
+                                        .family(theme::medium())
+                                        .size(12.0)
+                                        .color(theme::TEXT_3),
                                 );
                             });
-                            ui.collapsing("USB files", |ui| {
-                                ui.label(format!("Folder · {}", game.dir.display()));
-                                for file in &game.content {
-                                    ui.label(file.display().to_string());
-                                }
-                            });
-                            match &cover_state {
-                                thumbs::ThumbState::Ready(cover) => {
-                                    ui.add(
-                                        egui::Image::new(cover)
-                                            .max_size(egui::vec2(184.0, 144.0))
-                                            .corner_radius(egui::CornerRadius::same(14)),
-                                    );
-                                }
-                                thumbs::ThumbState::Loading => {
-                                    ui.label(
-                                        RichText::new("Loading cover…")
-                                            .size(13.0)
-                                            .color(theme::TEXT_3),
-                                    );
-                                }
-                                thumbs::ThumbState::Missing => {}
+                            ui.heading(&game.metadata.title);
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui::small_button(ui, Some(ui::CLOSE), "Close", true).clicked() {
+                                close_editor = true;
                             }
-                            if let Some(system) = &system {
-                                egui::Grid::new("game-art-actions")
-                                    .num_columns(3)
-                                    .spacing([8.0, 6.0])
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if ui::section_tab(
+                            ui,
+                            ui::CIRCLE_INFO,
+                            "Details",
+                            self.editor_tab == EditorTab::Details,
+                        )
+                        .clicked()
+                        {
+                            self.editor_tab = EditorTab::Details;
+                        }
+                        if ui::section_tab(
+                            ui,
+                            ui::IMAGE,
+                            "Artwork",
+                            self.editor_tab == EditorTab::Artwork,
+                        )
+                        .clicked()
+                        {
+                            self.editor_tab = EditorTab::Artwork;
+                        }
+                    });
+                    ui.add_space(4.0);
+                    let tab = match self.editor_tab {
+                        EditorTab::Details => "details",
+                        EditorTab::Artwork => "artwork",
+                    };
+                    egui::ScrollArea::vertical()
+                        .id_salt((game.key.as_str(), tab))
+                        .show(ui, |ui| match self.editor_tab {
+                            EditorTab::Details => {
+                                ui::text_field(ui, "Title", &mut self.draft.title);
+                                ui::text_field(ui, "Publisher", &mut self.draft.publisher);
+                                ui::text_field(ui, "Developer", &mut self.draft.developer);
+                                ui.horizontal(|ui| {
+                                    ui::text_field(ui, "Year", &mut self.draft.year);
+                                    ui::text_field(ui, "Players", &mut self.draft.players);
+                                });
+                                ui::text_field(ui, "Genre", &mut self.draft.genre);
+                                ui.label("Description");
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut self.draft.description)
+                                        .desired_rows(4)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ui.add_space(4.0);
+                                ui.separator();
+                                ui.horizontal(|ui| {
+                                    if ui::button(
+                                        ui,
+                                        Some(ui::SAVE),
+                                        "Save to USB",
+                                        self.dirty(),
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.save_metadata(ctx, game.clone());
+                                    }
+                                    if ui::button(
+                                        ui,
+                                        Some(ui::CLOSE),
+                                        "Discard edits",
+                                        self.dirty(),
+                                        false,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.draft = game.metadata.clone();
+                                    }
+                                });
+                                ui.add_space(8.0);
+                                egui::CollapsingHeader::new("Find information online")
+                                    .default_open(false)
                                     .show(ui, |ui| {
-                                        for kind in [
-                                            ArtKind::Cover,
-                                            ArtKind::Background,
-                                            ArtKind::MediaArt,
-                                            ArtKind::Logo,
-                                        ] {
-                                            if ops::art_path(&game, system, kind).is_none() {
-                                                continue;
-                                            }
-                                            ui.label(
-                                                RichText::new(kind.label())
-                                                    .size(13.0)
-                                                    .color(theme::TEXT_3),
-                                            );
-                                            if ui::small_button(
-                                                ui,
-                                                Some(ui::IMAGE),
-                                                "Set",
-                                                self.pending.is_none(),
-                                            )
-                                            .clicked()
-                                                && self.leave_game()
-                                                && let Some(path) = rfd::FileDialog::new()
-                                                    .add_filter(
-                                                        "Images",
-                                                        &["png", "jpg", "jpeg", "webp"],
-                                                    )
-                                                    .pick_file()
-                                            {
-                                                self.set_art(
-                                                    ctx,
-                                                    game.clone(),
-                                                    system.clone(),
-                                                    kind,
-                                                    move || read_image(&path),
+                                        self.search(ui, ctx, &game);
+                                    });
+                                egui::CollapsingHeader::new("USB files")
+                                    .default_open(false)
+                                    .show(ui, |ui| {
+                                        ui.label(format!("Folder · {}", game.dir.display()));
+                                        for file in &game.content {
+                                            ui.label(file.display().to_string());
+                                        }
+                                    });
+                                ui.add_space(8.0);
+                                ui.separator();
+                                if ui::danger_button(
+                                    ui,
+                                    Some(ui::TRASH),
+                                    "Remove game from USB",
+                                    self.pending.is_none(),
+                                )
+                                .clicked()
+                                    && self.leave_game()
+                                {
+                                    self.confirm_remove = Some(game.clone());
+                                }
+                            }
+                            EditorTab::Artwork => {
+                                match &cover_state {
+                                    thumbs::ThumbState::Ready(cover) => {
+                                        ui.add(
+                                            egui::Image::new(cover)
+                                                .max_size(egui::vec2(184.0, 144.0))
+                                                .corner_radius(egui::CornerRadius::same(14)),
+                                        );
+                                    }
+                                    thumbs::ThumbState::Loading => {
+                                        ui.label(
+                                            RichText::new("Loading cover…")
+                                                .size(13.0)
+                                                .color(theme::TEXT_3),
+                                        );
+                                    }
+                                    thumbs::ThumbState::Missing => {}
+                                }
+                                if let Some(system) = &system {
+                                    egui::Grid::new("game-art-actions")
+                                        .num_columns(3)
+                                        .spacing([8.0, 6.0])
+                                        .show(ui, |ui| {
+                                            for kind in [
+                                                ArtKind::Cover,
+                                                ArtKind::Background,
+                                                ArtKind::MediaArt,
+                                                ArtKind::Logo,
+                                            ] {
+                                                if ops::art_path(&game, system, kind).is_none() {
+                                                    continue;
+                                                }
+                                                ui.label(
+                                                    RichText::new(kind.label())
+                                                        .size(13.0)
+                                                        .color(theme::TEXT_3),
                                                 );
-                                            }
-                                            if ops::has_art(&game, kind) {
                                                 if ui::small_button(
                                                     ui,
-                                                    Some(ui::TRASH),
-                                                    "Remove",
+                                                    Some(ui::IMAGE),
+                                                    "Set",
                                                     self.pending.is_none(),
                                                 )
                                                 .clicked()
                                                     && self.leave_game()
+                                                    && let Some(path) = rfd::FileDialog::new()
+                                                        .add_filter(
+                                                            "Images",
+                                                            &["png", "jpg", "jpeg", "webp"],
+                                                        )
+                                                        .pick_file()
                                                 {
-                                                    self.remove_art(ctx, game.clone(), kind);
+                                                    self.set_art(
+                                                        ctx,
+                                                        game.clone(),
+                                                        system.clone(),
+                                                        kind,
+                                                        move || read_image(&path),
+                                                    );
                                                 }
-                                            } else {
-                                                ui.label("");
+                                                if ops::has_art(&game, kind) {
+                                                    if ui::small_button(
+                                                        ui,
+                                                        Some(ui::TRASH),
+                                                        "Remove",
+                                                        self.pending.is_none(),
+                                                    )
+                                                    .clicked()
+                                                        && self.leave_game()
+                                                    {
+                                                        self.remove_art(ctx, game.clone(), kind);
+                                                    }
+                                                } else {
+                                                    ui.label("");
+                                                }
+                                                ui.end_row();
                                             }
-                                            ui.end_row();
-                                        }
-                                    });
-                            }
-                            if ui::danger_button(
-                                ui,
-                                Some(ui::TRASH),
-                                "Remove game from USB",
-                                self.pending.is_none(),
-                            )
-                            .clicked()
-                                && self.leave_game()
-                            {
-                                self.confirm_remove = Some(game.clone());
-                            }
-                            ui.separator();
-                            ui::text_field(ui, "Title", &mut self.draft.title);
-                            ui::text_field(ui, "Publisher", &mut self.draft.publisher);
-                            ui::text_field(ui, "Developer", &mut self.draft.developer);
-                            ui.horizontal(|ui| {
-                                ui::text_field(ui, "Year", &mut self.draft.year);
-                                ui::text_field(ui, "Players", &mut self.draft.players);
-                            });
-                            ui::text_field(ui, "Genre", &mut self.draft.genre);
-                            ui.label("Description");
-                            ui.add(
-                                egui::TextEdit::multiline(&mut self.draft.description)
-                                    .desired_rows(4)
-                                    .desired_width(f32::INFINITY),
-                            );
-                            ui.horizontal(|ui| {
-                                if ui::button(ui, Some(ui::SAVE), "Save to USB", self.dirty(), true)
-                                    .clicked()
-                                {
-                                    self.save_metadata(ctx, game.clone());
+                                        });
                                 }
-                                if ui::button(
-                                    ui,
-                                    Some(ui::CLOSE),
-                                    "Discard edits",
-                                    self.dirty(),
-                                    false,
-                                )
-                                .clicked()
-                                {
-                                    self.draft = game.metadata.clone();
-                                }
-                            });
-                            ui.separator();
-                            self.search(ui, ctx, &game);
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Artwork changes are written to the stick immediately.",
+                                    )
+                                    .size(12.5)
+                                    .color(theme::TEXT_3),
+                                );
+                            }
                         });
-                    });
+                });
             });
         if close_editor && self.leave_game() {
             self.select(ctx, None);
@@ -1657,15 +1715,6 @@ impl Manager {
     }
 
     fn search(&mut self, ui: &mut egui::Ui, ctx: &Context, game: &Game) {
-        ui.horizontal(|ui| {
-            ui::icon(ui, ui::SEARCH, 14.0, theme::TEXT_3);
-            ui.label(
-                RichText::new("Find information")
-                    .family(theme::semibold())
-                    .size(18.0)
-                    .color(theme::TEXT),
-            );
-        });
         ui.add(egui::TextEdit::singleline(&mut self.search_query).hint_text("Game title"));
         if ui::button(
             ui,
