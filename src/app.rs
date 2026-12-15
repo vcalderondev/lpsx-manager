@@ -1,15 +1,14 @@
 use crate::{
     autofill, backup, disc_audio, health,
-    images::ArtKind,
+    images::{self, ArtKind},
     library::{Game, Layout, Library, Metadata, System},
-    migrate, music, ops, seq, services, theme, thumbs, ui, xa_audio,
+    migrate, music, ops, seq, services, theme, thumbs, ui, update, xa_audio,
 };
 use eframe::egui::{self, Context, RichText};
-use image::{DynamicImage, ImageReader, Limits};
 use std::{
-    io::{Cursor, Read},
+    io::Read,
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread,
 };
 
@@ -142,13 +141,69 @@ impl MusicFilter {
     }
 }
 
+struct UpdateProgress {
+    running: bool,
+    done: u64,
+    total: u64,
+    status: String,
+    log: Vec<String>,
+    success: Option<bool>,
+}
+
+impl UpdateProgress {
+    fn new() -> Self {
+        Self {
+            running: true,
+            done: 0,
+            total: 0,
+            status: "Preparing the update…".into(),
+            log: Vec::new(),
+            success: None,
+        }
+    }
+
+    fn log(&mut self, line: impl Into<String>) {
+        let line = line.into();
+        self.status = line.clone();
+        self.log.push(line);
+    }
+}
+
+fn update_log(progress: &Arc<Mutex<UpdateProgress>>, started: std::time::Instant, line: &str) {
+    if let Ok(mut progress) = progress.lock() {
+        progress.log(format!("[{:5.1}s] {line}", started.elapsed().as_secs_f64()));
+    }
+}
+
+#[derive(Clone)]
+struct UpdateSnapshot {
+    running: bool,
+    done: u64,
+    total: u64,
+    status: String,
+    log: Vec<String>,
+    success: Option<bool>,
+}
+
+fn update_snapshot(progress: &Option<Arc<Mutex<UpdateProgress>>>) -> Option<UpdateSnapshot> {
+    let progress = progress.as_ref()?;
+    let progress = progress.lock().ok()?;
+    Some(UpdateSnapshot {
+        running: progress.running,
+        done: progress.done,
+        total: progress.total,
+        status: progress.status.clone(),
+        log: progress.log.clone(),
+        success: progress.success,
+    })
+}
+
 pub struct Manager {
     view: View,
     library: Option<Arc<Library>>,
     platform: Option<String>,
     selected: Option<String>,
     draft: Metadata,
-    cover: Option<egui::TextureHandle>,
     filter: String,
     gap_filter: GapFilter,
     sort: SortBy,
@@ -159,6 +214,7 @@ pub struct Manager {
     release: Option<services::Release>,
     release_checked: bool,
     verified_manifest: Option<services::ReleaseManifest>,
+    update_progress: Option<Arc<Mutex<UpdateProgress>>>,
     pending: Option<mpsc::Receiver<Result<Loaded, String>>>,
     status: String,
     error: bool,
@@ -172,6 +228,7 @@ pub struct Manager {
     music_rows: Option<Vec<music::Row>>,
     music_filter: MusicFilter,
     thumbs: thumbs::ThumbCache,
+    mark: Option<egui::TextureHandle>,
     library_generation: u64,
     list_cache: Option<ListCache>,
 }
@@ -179,6 +236,17 @@ pub struct Manager {
 impl Manager {
     pub fn new(ctx: &Context) -> Self {
         theme::apply(ctx);
+        let mark = images::decode(include_bytes!("../assets/mark.png"))
+            .ok()
+            .map(|image| {
+                let image = image.to_rgba8();
+                let size = [image.width() as usize, image.height() as usize];
+                ctx.load_texture(
+                    "lpsx-mark",
+                    egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+                    egui::TextureOptions::LINEAR,
+                )
+            });
 
         Self {
             view: View::Library,
@@ -186,7 +254,6 @@ impl Manager {
             platform: None,
             selected: None,
             draft: Metadata::default(),
-            cover: None,
             filter: String::new(),
             gap_filter: GapFilter::All,
             sort: SortBy::Title,
@@ -197,6 +264,7 @@ impl Manager {
             release: None,
             release_checked: false,
             verified_manifest: None,
+            update_progress: None,
             pending: None,
             status: String::new(),
             error: false,
@@ -209,7 +277,8 @@ impl Manager {
             migration_plan: None,
             music_rows: None,
             music_filter: MusicFilter::All,
-            thumbs: thumbs::ThumbCache::new(),
+            thumbs: thumbs::ThumbCache::new(ctx),
+            mark,
             library_generation: 0,
             list_cache: None,
         }
@@ -472,7 +541,7 @@ impl Manager {
         });
     }
 
-    fn select(&mut self, ctx: &Context, key: Option<String>) {
+    fn select(&mut self, _ctx: &Context, key: Option<String>) {
         self.selected = key;
         let game = self.selected_game().cloned();
         self.draft = game
@@ -482,20 +551,6 @@ impl Manager {
         self.search_query = self.draft.title.clone();
         self.matches = None;
         self.match_index = None;
-        self.cover = game.and_then(|game| {
-            let library = self.library.as_ref()?;
-            let path = game.cover?.strip_prefix(&library.root).ok()?.to_path_buf();
-            let bytes = library
-                .read_file_limited(&path, MAX_ART_BYTES as u64)
-                .ok()?;
-            let art = decode_art(&bytes).ok()?.thumbnail(512, 512).to_rgba8();
-            let size = [art.width() as usize, art.height() as usize];
-            Some(ctx.load_texture(
-                game.key,
-                egui::ColorImage::from_rgba_unmultiplied(size, art.as_raw()),
-                egui::TextureOptions::LINEAR,
-            ))
-        });
     }
 
     fn save_metadata(&mut self, ctx: &Context, game: Game) {
@@ -584,118 +639,151 @@ impl Manager {
                     .inner_margin(egui::Margin::symmetric(16, 22)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(
-                        RichText::new("LPSX")
-                            .family(theme::bold())
-                            .size(20.0)
-                            .color(theme::TEXT),
-                    );
-                    ui.label(
-                        RichText::new("PSX")
-                            .family(theme::semibold())
-                            .size(20.0)
-                            .color(theme::ACCENT),
-                    );
-                });
-                ui.add_space(18.0);
-                let mut open = false;
-                let mut close = false;
-                ui::inset_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    if let Some(library) = self.library.clone() {
-                        let name = library
-                            .root
-                            .file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| library.root.to_string_lossy().into_owned());
+                egui::ScrollArea::vertical()
+                    .id_salt("sidebar")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui::brand_icon(ui, ui::USB, 13.0, theme::ACCENT);
-                            ui.label(
-                                RichText::new(name)
-                                    .family(theme::medium())
-                                    .color(theme::TEXT),
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if let Some(mark) = &self.mark {
+                                ui.add(
+                                    egui::Image::new(mark)
+                                        .fit_to_exact_size(egui::vec2(18.0, 31.0)),
+                                );
+                            }
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.label(
+                                    RichText::new("LPSX")
+                                        .family(theme::bold())
+                                        .size(20.0)
+                                        .color(theme::TEXT),
+                                );
+                                ui.label(
+                                    RichText::new("PSX")
+                                        .family(theme::semibold())
+                                        .size(20.0)
+                                        .color(theme::ACCENT),
+                                );
+                            });
+                        });
+                        ui.add_space(18.0);
+                        let mut open = false;
+                        let mut close = false;
+                        ui::inset_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if let Some(library) = self.library.clone() {
+                                let name = library
+                                    .root
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| library.root.to_string_lossy().into_owned());
+                                ui.horizontal(|ui| {
+                                    ui::brand_icon(ui, ui::USB, 13.0, theme::ACCENT);
+                                    ui.label(
+                                        RichText::new(name)
+                                            .family(theme::medium())
+                                            .color(theme::TEXT),
+                                    );
+                                });
+                                let mut details = Vec::new();
+                                if let Some(version) = &library.version {
+                                    details.push(format!("LPSX {version}"));
+                                } else if library.has_eris {
+                                    details.push("Project Eris".to_owned());
+                                } else if !library.has_lpsx {
+                                    details.push("LPSX not installed".to_owned());
+                                }
+                                let games: usize = library
+                                    .systems
+                                    .iter()
+                                    .map(|system| system.games.len())
+                                    .sum();
+                                details.push(format!("{games} games"));
+                                ui.small(details.join(" · "));
+                                ui.add_space(4.0);
+                                if ui::button(
+                                    ui,
+                                    Some(ui::EJECT),
+                                    "Close",
+                                    self.pending.is_none(),
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    close = true;
+                                }
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui::brand_icon(ui, ui::USB, 13.0, theme::TEXT_3);
+                                    ui.label(
+                                        RichText::new("No stick open")
+                                            .family(theme::medium())
+                                            .color(theme::TEXT_2),
+                                    );
+                                });
+                                ui.add_space(4.0);
+                                if ui::button(
+                                    ui,
+                                    Some(ui::FOLDER_OPEN),
+                                    "Open USB folder",
+                                    self.pending.is_none(),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    open = true;
+                                }
+                            }
+                        });
+                        if open {
+                            self.open_folder(ctx);
+                        } else if close {
+                            self.close_library(ctx);
+                        }
+                        ui.add_space(18.0);
+                        for (view, code, label) in [
+                            (View::Library, ui::GAMEPAD, "Library"),
+                            (View::Check, ui::STETHOSCOPE, "Library check"),
+                            (View::Bulk, ui::WAND, "Bulk autocomplete"),
+                            (View::Backup, ui::BOX_ARCHIVE, "Backup"),
+                            (View::Migrate, ui::RIGHT_TO_BRACKET, "Migrate"),
+                            (View::Music, ui::MUSIC, "Music"),
+                            (View::Updates, ui::CLOUD_ARROW_DOWN, "Update LPSX"),
+                        ] {
+                            let selected = self.view == view;
+                            if ui::nav_item(ui, code, label, selected).clicked() {
+                                self.view = view;
+                            }
+                        }
+                        ui.add_space(12.0);
+                        if self.pending.is_some() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(RichText::new("Working…").size(13.0).color(theme::TEXT_2));
+                            });
+                        }
+                        if !self.status.is_empty() {
+                            ui.label(RichText::new(&self.status).size(13.0).color(if self.error {
+                                theme::DANGER
+                            } else {
+                                theme::TEXT_2
+                            }));
+                        }
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui::icon(ui, ui::GLOBE, 12.0, theme::TEXT_3);
+                            ui.hyperlink_to(
+                                RichText::new("lpsx.dev").size(13.0).color(theme::TEXT_3),
+                                "https://lpsx.dev",
                             );
                         });
-                        let mut details = Vec::new();
-                        if let Some(version) = &library.version {
-                            details.push(format!("LPSX {version}"));
-                        } else if library.has_eris {
-                            details.push("Project Eris".to_owned());
-                        } else if !library.has_lpsx {
-                            details.push("LPSX not installed".to_owned());
-                        }
-                        let games: usize = library
-                            .systems
-                            .iter()
-                            .map(|system| system.games.len())
-                            .sum();
-                        details.push(format!("{games} games"));
-                        ui.small(details.join(" · "));
-                        ui.add_space(4.0);
-                        if ui::button(ui, Some(ui::EJECT), "Close", self.pending.is_none(), false)
-                            .clicked()
-                        {
-                            close = true;
-                        }
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui::brand_icon(ui, ui::USB, 13.0, theme::TEXT_3);
-                            ui.label(
-                                RichText::new("No stick open")
-                                    .family(theme::medium())
-                                    .color(theme::TEXT_2),
-                            );
-                        });
-                        ui.add_space(4.0);
-                        if ui::button(
-                            ui,
-                            Some(ui::FOLDER_OPEN),
-                            "Open USB folder",
-                            self.pending.is_none(),
-                            true,
-                        )
-                        .clicked()
-                        {
-                            open = true;
-                        }
-                    }
-                });
-                if open {
-                    self.open_folder(ctx);
-                } else if close {
-                    self.close_library(ctx);
-                }
-                ui.add_space(18.0);
-                for (view, code, label) in [
-                    (View::Library, ui::GAMEPAD, "Library"),
-                    (View::Check, ui::STETHOSCOPE, "Library check"),
-                    (View::Bulk, ui::WAND, "Bulk autocomplete"),
-                    (View::Backup, ui::BOX_ARCHIVE, "Backup"),
-                    (View::Migrate, ui::RIGHT_TO_BRACKET, "Migrate"),
-                    (View::Music, ui::MUSIC, "Music"),
-                    (View::Updates, ui::ARROWS_ROTATE, "Updates"),
-                ] {
-                    let selected = self.view == view;
-                    if ui::nav_item(ui, code, label, selected).clicked() {
-                        self.view = view;
-                    }
-                }
-                ui.add_space(12.0);
-                if self.pending.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(RichText::new("Working…").size(13.0).color(theme::TEXT_2));
+                        ui.label(
+                            RichText::new(concat!("LPSX Manager ", env!("CARGO_PKG_VERSION")))
+                                .size(11.5)
+                                .color(theme::TEXT_3),
+                        );
                     });
-                }
-                if !self.status.is_empty() {
-                    ui.label(RichText::new(&self.status).size(13.0).color(if self.error {
-                        theme::DANGER
-                    } else {
-                        theme::TEXT_2
-                    }));
-                }
             });
     }
 
@@ -867,96 +955,39 @@ impl Manager {
             }
             return;
         };
-        let root_name = library
-            .root
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| library.root.to_string_lossy().into_owned());
-        let total_games: usize = library
-            .systems
-            .iter()
-            .map(|system| system.games.len())
-            .sum();
-        let platform_count = library.systems.len();
         let mut reload = false;
         let mut close = false;
         let mut go_updates = false;
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui::brand_icon(ui, ui::USB, 13.0, theme::ACCENT);
-                    ui.label(
-                        RichText::new("STICK OPEN")
-                            .family(theme::medium())
-                            .size(12.0)
-                            .color(theme::TEXT_3),
-                    );
-                });
-                ui.label(
-                    RichText::new(root_name)
-                        .family(theme::semibold())
-                        .size(34.0)
-                        .color(theme::TEXT),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(
-                        RichText::new(format!("{total_games} games on {platform_count} platforms"))
-                            .size(14.0)
-                            .color(theme::TEXT_2),
-                    );
-                    if let Some(version) = &library.version {
-                        ui.label(RichText::new("·").size(14.0).color(theme::TEXT_3));
-                        ui.label(
-                            RichText::new(format!("LPSX {version}"))
-                                .size(14.0)
-                                .color(theme::TEXT_2),
-                        );
-                    } else if library.has_eris {
-                        ui.label(RichText::new("·").size(14.0).color(theme::TEXT_3));
-                        ui.label(
-                            RichText::new("Project Eris detected")
-                                .size(14.0)
-                                .color(theme::TEXT_2),
-                        );
-                    } else if !library.has_lpsx {
-                        ui.label(RichText::new("·").size(14.0).color(theme::TEXT_3));
-                        ui.label(
-                            RichText::new("LPSX is not installed")
-                                .size(14.0)
-                                .color(theme::TEXT_2),
-                        );
-                    }
-                    if library.has_lpsx {
-                        ui.label(RichText::new("·").size(14.0).color(theme::TEXT_3));
-                        if ui
-                            .link(RichText::new("check for updates").size(14.0))
-                            .clicked()
-                        {
-                            go_updates = true;
-                        }
-                    }
-                });
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui::button(ui, Some(ui::CLOSE), "Close", self.pending.is_none(), false).clicked()
-                {
-                    close = true;
-                }
-                ui.add_space(4.0);
-                if ui::button(
-                    ui,
-                    Some(ui::ROTATE_RIGHT),
-                    "Reload",
-                    self.pending.is_none(),
-                    false,
-                )
-                .clicked()
+        let pending_actions = self.pending.is_none();
+        if ui.available_width() < 620.0 {
+            go_updates = library_summary(ui, &library);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui::button(ui, Some(ui::ROTATE_RIGHT), "Reload", pending_actions, false)
+                    .clicked()
                 {
                     reload = true;
                 }
+                if ui::button(ui, Some(ui::CLOSE), "Close", pending_actions, false).clicked() {
+                    close = true;
+                }
             });
-        });
+        } else {
+            ui.horizontal(|ui| {
+                go_updates = library_summary(ui, &library);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui::button(ui, Some(ui::CLOSE), "Close", pending_actions, false).clicked() {
+                        close = true;
+                    }
+                    ui.add_space(4.0);
+                    if ui::button(ui, Some(ui::ROTATE_RIGHT), "Reload", pending_actions, false)
+                        .clicked()
+                    {
+                        reload = true;
+                    }
+                });
+            });
+        }
         ui.add_space(6.0);
         if go_updates {
             self.view = View::Updates;
@@ -1020,7 +1051,7 @@ impl Manager {
         };
         let mut add_system = None;
         let mut go_bulk = false;
-        if ui.available_width() >= 760.0 {
+        if ui.available_width() >= 820.0 {
             ui.horizontal(|ui| {
                 let search_width = (ui.available_width() - 390.0).clamp(220.0, 440.0);
                 ui::search_input(ui, &mut self.filter, search_width);
@@ -1061,7 +1092,7 @@ impl Manager {
             });
         } else {
             ui.horizontal(|ui| {
-                let search_width = (ui.available_width() - 130.0).max(160.0);
+                let search_width = (ui.available_width() - 145.0).max(140.0);
                 ui::search_input(ui, &mut self.filter, search_width);
                 if ui::button(
                     ui,
@@ -1209,7 +1240,7 @@ impl Manager {
                             let Some(game) = active.games.get(index) else {
                                 continue;
                             };
-                            let state = thumbs.get(ctx, &library, game);
+                            let state = thumbs.get(game);
                             let (texture, loading) = match &state {
                                 thumbs::ThumbState::Ready(texture) => (Some(texture), false),
                                 thumbs::ThumbState::Loading => (None, true),
@@ -1266,6 +1297,7 @@ impl Manager {
                     .find(|system| system.games.iter().any(|item| item.key == game.key))
             })
             .cloned();
+        let cover_state = self.thumbs.get(&game);
         let mut close_editor = false;
         egui::SidePanel::right("editor")
             .default_width(390.0)
@@ -1316,12 +1348,22 @@ impl Manager {
                                     ui.label(file.display().to_string());
                                 }
                             });
-                            if let Some(cover) = &self.cover {
-                                ui.add(
-                                    egui::Image::new(cover)
-                                        .max_size(egui::vec2(184.0, 144.0))
-                                        .corner_radius(egui::CornerRadius::same(14)),
-                                );
+                            match &cover_state {
+                                thumbs::ThumbState::Ready(cover) => {
+                                    ui.add(
+                                        egui::Image::new(cover)
+                                            .max_size(egui::vec2(184.0, 144.0))
+                                            .corner_radius(egui::CornerRadius::same(14)),
+                                    );
+                                }
+                                thumbs::ThumbState::Loading => {
+                                    ui.label(
+                                        RichText::new("Loading cover…")
+                                            .size(13.0)
+                                            .color(theme::TEXT_3),
+                                    );
+                                }
+                                thumbs::ThumbState::Missing => {}
                             }
                             if let Some(system) = &system {
                                 egui::Grid::new("game-art-actions")
@@ -1624,118 +1666,422 @@ impl Manager {
         }
     }
 
+    fn start_update(&mut self, ctx: &Context, library: Library, release: services::Release) {
+        if self.pending.is_some() {
+            return;
+        }
+        let progress = Arc::new(Mutex::new(UpdateProgress::new()));
+        self.update_progress = Some(progress.clone());
+        self.verified_manifest = None;
+        let root = library.root.clone();
+        let selected = self.selected.clone();
+        let worker_ctx = ctx.clone();
+        let progress_for_log = progress.clone();
+        let progress_for_bytes = progress.clone();
+        let ctx_for_log = worker_ctx.clone();
+        let ctx_for_bytes = worker_ctx.clone();
+        let started = std::time::Instant::now();
+        self.start(ctx, "Installing or updating LPSX…", move || {
+            update_log(&progress, started, &format!("Target: {}", release.tag));
+            worker_ctx.request_repaint();
+            let mut last_quarter = 0_u8;
+            let outcome = update::apply_update_logged(
+                &library,
+                &release,
+                move |done, total| {
+                    if let Ok(mut progress) = progress_for_bytes.lock() {
+                        progress.done = done;
+                        progress.total = total;
+                        if total > 0 {
+                            let quarter = ((done.saturating_mul(4) / total).min(4)) as u8;
+                            if quarter > last_quarter {
+                                last_quarter = quarter;
+                                progress.log(format!(
+                                    "[{:5.1}s] Downloaded {}% ({:.1} / {:.1} MiB)",
+                                    started.elapsed().as_secs_f64(),
+                                    quarter * 25,
+                                    done as f64 / 1048576.0,
+                                    total as f64 / 1048576.0
+                                ));
+                            }
+                        }
+                    }
+                    ctx_for_bytes.request_repaint();
+                },
+                move |line| {
+                    update_log(&progress_for_log, started, line);
+                    ctx_for_log.request_repaint();
+                },
+            )
+            .and_then(|notice| {
+                Ok(Loaded::Library {
+                    library: Library::open(root)?,
+                    selected,
+                    notice,
+                })
+            });
+            match &outcome {
+                Ok(_) => {
+                    if let Ok(mut progress) = progress.lock() {
+                        progress.log(format!(
+                            "[{:5.1}s] Update complete.",
+                            started.elapsed().as_secs_f64()
+                        ));
+                        progress.running = false;
+                        progress.success = Some(true);
+                    }
+                }
+                Err(error) => {
+                    update_log(&progress, started, &format!("Error: {error}"));
+                    if let Ok(mut progress) = progress.lock() {
+                        progress.running = false;
+                        progress.success = Some(false);
+                    }
+                }
+            }
+            worker_ctx.request_repaint();
+            outcome
+        });
+    }
+
     fn updates(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         ui::page_header(
             ui,
-            ui::ARROWS_ROTATE,
-            "UPDATES",
-            "Updates",
-            "Install or update LPSX on the selected stick from the latest published release.",
+            ui::CLOUD_ARROW_DOWN,
+            "UPDATE LPSX",
+            "Update LPSX",
+            "Check the latest release, verify its manifest and install it on this stick. Saves, settings and games are preserved.",
         );
-        if let Some(library) = &self.library
-            && let Some(version) = &library.version
-        {
-            ui::inset_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui::icon(ui, ui::ARROWS_ROTATE, 14.0, theme::ACCENT);
-                    ui.label(
-                        RichText::new("Installed")
-                            .family(theme::medium())
+        let installed = self
+            .library
+            .as_ref()
+            .and_then(|library| library.version.clone());
+        let release = self.release.clone();
+        let verified_count = self
+            .verified_manifest
+            .as_ref()
+            .map(|manifest| manifest.files.len());
+        let progress = self.update_progress.clone();
+        let snapshot = update_snapshot(&progress);
+        let pending = self.pending.is_none();
+        let checked = self.release_checked;
+        let library = self.library.clone();
+        let mut check = false;
+        let mut verify = false;
+        let mut install = false;
+        egui::ScrollArea::vertical()
+            .id_salt("update-panel")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui::card_frame().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui::icon(ui, ui::CLOUD_ARROW_DOWN, 17.0, theme::ACCENT);
+                        ui.label(
+                            RichText::new("LPSX update & install")
+                                .family(theme::semibold())
+                                .size(18.0)
+                                .color(theme::TEXT),
+                        );
+                    });
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(
+                            RichText::new("Installed")
+                                .size(13.0)
+                                .color(theme::TEXT_3),
+                        );
+                        match &installed {
+                            Some(version) => {
+                                ui.label(
+                                    RichText::new(format!("LPSX {version}"))
+                                        .family(theme::medium())
+                                        .color(theme::TEXT),
+                                );
+                            }
+                            None => {
+                                ui.label(
+                                    RichText::new("LPSX is not installed")
+                                        .color(theme::TEXT_2),
+                                );
+                            }
+                        }
+                        if let Some(release) = &release {
+                            ui.label(RichText::new("·").color(theme::TEXT_3));
+                            ui.label(
+                                RichText::new(format!("Latest v{}", release.version))
+                                    .family(theme::medium())
+                                    .color(theme::TEXT),
+                            );
+                            let up_to_date = installed.as_deref().is_some_and(|version| {
+                                version.trim_start_matches('v') == release.version
+                            });
+                            let (code, label, color) = if up_to_date {
+                                (ui::CHECK, "Up to date", theme::OK)
+                            } else {
+                                (ui::DOWNLOAD, "Update available", theme::ACCENT)
+                            };
+                            ui::icon(ui, code, 12.0, color);
+                            ui.label(RichText::new(label).size(13.0).color(color));
+                        }
+                    });
+                    ui.add_space(8.0);
+                    if let Some(release) = &release {
+                        ui::inset_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if !release.name.is_empty() {
+                                ui.label(
+                                    RichText::new(&release.name)
+                                        .family(theme::medium())
+                                        .color(theme::TEXT),
+                                );
+                            }
+                            if let Ok(url) = url::Url::parse(&release.html_url)
+                                && url.scheme() == "https"
+                                && url.host_str() == Some("github.com")
+                            {
+                                ui.horizontal(|ui| {
+                                    ui::icon(ui, ui::ARROW_UP_RIGHT, 12.0, theme::TEXT_3);
+                                    ui.hyperlink_to(
+                                        format!("Open {} on GitHub", release.tag),
+                                        url.as_str(),
+                                    );
+                                });
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                if let Some(asset) = &release.asset {
+                                    ui.small(format!(
+                                        "{} · {} MiB",
+                                        asset.name,
+                                        asset.size / 1024 / 1024
+                                    ));
+                                }
+                                if release.manifest.is_some() {
+                                    ui.small("Manifest available");
+                                } else {
+                                    ui.small("No manifest available");
+                                }
+                                if let Some(count) = verified_count {
+                                    ui.horizontal(|ui| {
+                                        ui::icon(ui, ui::CHECK, 12.0, theme::OK);
+                                        ui.small(format!("Verified {count} files"));
+                                    });
+                                }
+                            });
+                        });
+                    } else if checked {
+                        ui::inset_frame().show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui::icon(ui, ui::CIRCLE_INFO, 14.0, theme::TEXT_3);
+                                ui.label(
+                                    RichText::new("No LPSX release is available.")
+                                        .color(theme::TEXT_2),
+                                );
+                            });
+                        });
+                    } else {
+                        ui.label(
+                            RichText::new(
+                                "Check the public release service to see whether an update is available.",
+                            )
                             .color(theme::TEXT_2),
-                    );
-                    ui.label(
-                        RichText::new(version)
-                            .family(theme::medium())
-                            .color(theme::TEXT),
-                    );
+                        );
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let check_label = if release.is_some() {
+                            "Check again"
+                        } else {
+                            "Check latest release"
+                        };
+                        if ui::button(
+                            ui,
+                            Some(ui::ARROWS_ROTATE),
+                            check_label,
+                            pending,
+                            release.is_none(),
+                        )
+                        .clicked()
+                        {
+                            check = true;
+                        }
+                        if release.is_some()
+                            && ui::button(
+                                ui,
+                                Some(ui::CHECK),
+                                "Verify release manifest",
+                                pending
+                                    && release
+                                        .as_ref()
+                                        .is_some_and(|release| release.manifest.is_some()),
+                                false,
+                            )
+                            .clicked()
+                        {
+                            verify = true;
+                        }
+                        if release.is_some()
+                            && ui::button(
+                                ui,
+                                Some(ui::CLOUD_ARROW_DOWN),
+                                "Install or update on this USB stick",
+                                pending
+                                    && release
+                                        .as_ref()
+                                        .is_some_and(|release| release.manifest.is_some()),
+                                true,
+                            )
+                            .clicked()
+                        {
+                            install = true;
+                        }
+                    });
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui::icon(ui, ui::ARROWS_ROTATE, 13.0, theme::TEXT_3);
+                        ui.label(
+                            RichText::new("Progress")
+                                .family(theme::medium())
+                                .color(theme::TEXT),
+                        );
+                        if snapshot.as_ref().is_some_and(|snapshot| snapshot.running) {
+                            ui.spinner();
+                        }
+                    });
+                    if let Some(snapshot) = &snapshot {
+                        let fraction = if snapshot.total > 0 {
+                            (snapshot.done as f32 / snapshot.total as f32).clamp(0.0, 1.0)
+                        } else if snapshot.success == Some(true) {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        let color = if snapshot.success == Some(false) {
+                            theme::DANGER
+                        } else if snapshot.success == Some(true) {
+                            theme::OK
+                        } else {
+                            theme::ACCENT
+                        };
+                        let status = if snapshot.running && snapshot.total > 0 {
+                            format!(
+                                "Downloading {:.1} / {:.1} MiB",
+                                snapshot.done as f64 / 1048576.0,
+                                snapshot.total as f64 / 1048576.0
+                            )
+                        } else {
+                            snapshot.status.clone()
+                        };
+                        ui.label(RichText::new(status).size(14.0).color(
+                            if snapshot.success == Some(false) {
+                                theme::DANGER
+                            } else {
+                                theme::TEXT_2
+                            },
+                        ));
+                        ui.add(
+                            egui::ProgressBar::new(fraction)
+                                .fill(color)
+                                .animate(snapshot.running)
+                                .desired_height(18.0)
+                                .show_percentage(),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("No update has been started in this session.")
+                                .size(14.0)
+                                .color(theme::TEXT_3),
+                        );
+                        ui.add(
+                            egui::ProgressBar::new(0.0)
+                                .fill(theme::ACCENT)
+                                .desired_height(18.0)
+                                .show_percentage(),
+                        );
+                    }
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui::icon(ui, ui::TERMINAL, 13.0, theme::TEXT_3);
+                        ui.label(
+                            RichText::new("Debug log")
+                                .family(theme::medium())
+                                .color(theme::TEXT),
+                        );
+                        let has_log = snapshot
+                            .as_ref()
+                            .is_some_and(|snapshot| !snapshot.log.is_empty());
+                        let can_clear = snapshot.as_ref().is_some_and(|snapshot| {
+                            !snapshot.running && !snapshot.log.is_empty()
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui::small_button(ui, Some(ui::TRASH), "Clear", can_clear)
+                                .clicked()
+                                && let Some(shared) = &progress
+                                && let Ok(mut progress) = shared.lock()
+                            {
+                                progress.log.clear();
+                                progress.status.clear();
+                            }
+                            if ui::small_button(ui, Some(ui::COPY), "Copy", has_log).clicked()
+                                && let Some(snapshot) = &snapshot
+                            {
+                                ui.ctx().copy_text(snapshot.log.join("\n"));
+                            }
+                        });
+                    });
+                    ui::inset_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if let Some(snapshot) = &snapshot
+                            && !snapshot.log.is_empty()
+                        {
+                            egui::ScrollArea::vertical()
+                                .id_salt("update-log")
+                                .max_height(220.0)
+                                .stick_to_bottom(snapshot.running)
+                                .show(ui, |ui| {
+                                    for line in &snapshot.log {
+                                        ui.label(
+                                            RichText::new(line)
+                                                .monospace()
+                                                .size(12.0)
+                                                .color(theme::TEXT_2),
+                                        );
+                                    }
+                                });
+                        } else {
+                            ui.label(
+                                RichText::new(
+                                    "Download and verification steps will appear here.",
+                                )
+                                .size(13.0)
+                                .color(theme::TEXT_3),
+                            );
+                        }
+                    });
                 });
             });
-            ui.add_space(10.0);
-        }
-        if ui::button(
-            ui,
-            Some(ui::ARROWS_ROTATE),
-            "Check latest LPSX release",
-            self.pending.is_none(),
-            false,
-        )
-        .clicked()
-        {
+        if check {
             self.start(ctx, "Checking releases…", || {
                 services::latest_release()
                     .map(Loaded::Releases)
                     .map_err(|error| error.to_string())
             });
-        }
-        if let Some(release) = self.release.clone() {
-            ui.add_space(12.0);
-            ui::card_frame().show(ui, |ui| {
-                if let Ok(url) = url::Url::parse(&release.html_url)
-                    && url.scheme() == "https"
-                    && url.host_str() == Some("github.com")
-                {
-                    ui.horizontal(|ui| {
-                        ui::icon(ui, ui::ARROW_UP_RIGHT, 13.0, theme::TEXT_3);
-                        ui.hyperlink_to(format!("Open {} on GitHub", release.tag), url.as_str());
-                    });
-                }
-                if !release.name.is_empty() {
-                    ui.label(RichText::new(&release.name).family(theme::medium()));
-                }
-                ui.small(format!("Version {}", release.version));
-                if let Some(asset) = &release.asset {
-                    ui.small(format!("{} · {} MiB", asset.name, asset.size / 1024 / 1024));
-                }
-                if let Some(digest) = &release.sha256 {
-                    ui.label(format!("Archive SHA-256 · {digest}"));
-                }
-                ui.add_space(8.0);
-                if ui::button(
-                    ui,
-                    Some(ui::CHECK),
-                    "Verify release manifest",
-                    self.pending.is_none() && release.manifest.is_some(),
-                    false,
-                )
-                .clicked()
-                {
-                    let release = release.clone();
-                    self.start(ctx, "Verifying the release manifest…", move || {
-                        services::fetch_manifest(&release)
-                            .map(Loaded::VerifiedManifest)
-                            .map_err(|error| error.to_string())
-                    });
-                }
-                if let Some(library) = self.library.clone()
-                    && ui::button(
-                        ui,
-                        Some(ui::DOWNLOAD),
-                        "Install or update on this USB stick",
-                        self.pending.is_none() && release.manifest.is_some(),
-                        true,
-                    )
-                    .clicked()
-                {
-                    let root = library.root.clone();
-                    let selected = self.selected.clone();
-                    self.start(ctx, "Installing or updating LPSX…", move || {
-                        let notice = crate::update::apply_update(&library, &release, |_, _| {})?;
-                        Ok(Loaded::Library {
-                            library: Library::open(root)?,
-                            selected,
-                            notice,
-                        })
-                    });
-                }
-            });
-        } else if self.release_checked {
-            ui.add_space(12.0);
-            ui::empty_state(
-                ui,
-                ui::CIRCLE_INFO,
-                "No LPSX release is available.",
-                "Check again later or verify that the public release service is reachable.",
-            );
+        } else if verify {
+            if let Some(release) = release {
+                let release = release.clone();
+                self.start(ctx, "Verifying the release manifest…", move || {
+                    services::fetch_manifest(&release)
+                        .map(Loaded::VerifiedManifest)
+                        .map_err(|error| error.to_string())
+                });
+            }
+        } else if install {
+            if let Some(release) = release
+                && let Some(library) = library
+            {
+                self.start_update(ctx, (*library).clone(), release);
+            }
         }
     }
 
@@ -2666,19 +3012,76 @@ fn initial_fields(result: &services::SearchResult) -> [bool; 7] {
     selected
 }
 
-fn decode_art(data: &[u8]) -> Result<DynamicImage, String> {
-    if data.len() > MAX_ART_BYTES {
-        return Err("The image exceeds 32 MiB.".into());
-    }
-    let mut reader = ImageReader::new(Cursor::new(data))
-        .with_guessed_format()
-        .map_err(|error| error.to_string())?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    reader.limits(limits);
-    reader.decode().map_err(|error| error.to_string())
+fn library_summary(ui: &mut egui::Ui, library: &Library) -> bool {
+    let mut go_updates = false;
+    let root_name = library
+        .root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| library.root.to_string_lossy().into_owned());
+    let total_games: usize = library
+        .systems
+        .iter()
+        .map(|system| system.games.len())
+        .sum();
+    let platform_count = library.systems.len();
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            ui::brand_icon(ui, ui::USB, 13.0, theme::ACCENT);
+            ui.label(
+                RichText::new("STICK OPEN")
+                    .family(theme::medium())
+                    .size(12.0)
+                    .color(theme::TEXT_3),
+            );
+        });
+        ui.label(
+            RichText::new(root_name)
+                .family(theme::semibold())
+                .size(34.0)
+                .color(theme::TEXT),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(
+                RichText::new(format!("{total_games} games on {platform_count} platforms"))
+                    .size(14.0)
+                    .color(theme::TEXT_2),
+            );
+            if let Some(version) = &library.version {
+                ui.label(RichText::new("·").size(14.0).color(theme::TEXT_3));
+                ui.label(
+                    RichText::new(format!("LPSX {version}"))
+                        .size(14.0)
+                        .color(theme::TEXT_2),
+                );
+            } else if library.has_eris {
+                ui.label(RichText::new("·").size(14.0).color(theme::TEXT_3));
+                ui.label(
+                    RichText::new("Project Eris detected")
+                        .size(14.0)
+                        .color(theme::TEXT_2),
+                );
+            } else if !library.has_lpsx {
+                ui.label(RichText::new("·").size(14.0).color(theme::TEXT_3));
+                ui.label(
+                    RichText::new("LPSX is not installed")
+                        .size(14.0)
+                        .color(theme::TEXT_2),
+                );
+            }
+            if library.has_lpsx {
+                ui.label(RichText::new("·").size(14.0).color(theme::TEXT_3));
+                if ui
+                    .link(RichText::new("check for updates").size(14.0))
+                    .clicked()
+                {
+                    go_updates = true;
+                }
+            }
+        });
+    });
+    go_updates
 }
 
 fn read_image(path: &Path) -> Result<Vec<u8>, String> {
@@ -2730,7 +3133,7 @@ fn default_title(system: &System, paths: &[PathBuf]) -> String {
 
 impl eframe::App for Manager {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        self.thumbs.begin_frame(6);
+        self.thumbs.poll(ctx);
         self.finish(ctx);
         if ctx.input(|input| input.viewport().close_requested()) {
             if self.pending.is_some() {
@@ -2922,5 +3325,61 @@ mod tests {
         manager.filter = "nothing".into();
         indices = manager.visible_indices(&system).0;
         assert!(indices.is_empty());
+    }
+
+    #[test]
+    fn update_snapshot_keeps_progress_and_debug_log() {
+        let shared = Arc::new(Mutex::new(UpdateProgress::new()));
+        {
+            let mut progress = shared.lock().unwrap();
+            progress.log("Reading the release manifest…");
+            progress.done = 5;
+            progress.total = 10;
+            progress.running = false;
+            progress.success = Some(true);
+        }
+        let snapshot = update_snapshot(&Some(shared)).unwrap();
+        assert_eq!(snapshot.status, "Reading the release manifest…");
+        assert_eq!(snapshot.log, vec!["Reading the release manifest…"]);
+        assert_eq!((snapshot.done, snapshot.total), (5, 10));
+        assert!(!snapshot.running);
+        assert_eq!(snapshot.success, Some(true));
+        assert!(update_snapshot(&None).is_none());
+    }
+
+    #[test]
+    fn update_panel_renders_active_progress_and_log() {
+        let ctx = egui::Context::default();
+        let mut manager = Manager::new(&ctx);
+        manager.update_progress = Some(Arc::new(Mutex::new(UpdateProgress {
+            running: true,
+            done: 5 * 1024 * 1024,
+            total: 10 * 1024 * 1024,
+            status: "Downloading…".into(),
+            log: vec![
+                "[  0.0s] Reading the release manifest…".into(),
+                "[  1.0s] Downloaded 50% (5.0 / 10.0 MiB)".into(),
+            ],
+            success: None,
+        })));
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1160.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                manager.updates(ui, ctx);
+            });
+        });
+        assert_eq!(
+            update_snapshot(&manager.update_progress)
+                .expect("update state")
+                .log
+                .len(),
+            2
+        );
     }
 }

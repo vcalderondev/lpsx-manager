@@ -215,15 +215,38 @@ fn apply_planned(
 pub fn apply_update(
     library: &Library,
     release: &Release,
-    mut on_progress: impl FnMut(u64, u64),
+    on_progress: impl FnMut(u64, u64),
 ) -> Result<String, String> {
+    apply_update_logged(library, release, on_progress, |_| {})
+}
+
+/// Apply the release and report the stages an update passes through.
+pub fn apply_update_logged(
+    library: &Library,
+    release: &Release,
+    mut on_progress: impl FnMut(u64, u64),
+    mut log: impl FnMut(&str),
+) -> Result<String, String> {
+    log("Reading the release manifest…");
     let manifest = services::fetch_manifest(release)
         .map_err(|error| error.to_string())?
         .ok_or("This release has no manifest, so it cannot be installed safely.")?;
+    log(&format!(
+        "Manifest ready: {} files and {} directories.",
+        manifest.files.len(),
+        manifest.directories.len()
+    ));
+    log("Planning file changes…");
     let previous = previous_manifest(library);
     let (writes, deletes) = plan_changes(library, &manifest, previous.as_ref())?;
+    log(&format!(
+        "Plan ready: {} files to write and {} files to remove.",
+        writes.len(),
+        deletes.len()
+    ));
 
     // A release may add folders that the stick does not have yet.
+    log("Creating missing directories…");
     for directory in &manifest.directories {
         if directory.starts_with("lpsx/")
             || directory == "lpsx"
@@ -236,32 +259,45 @@ pub fn apply_update(
     }
 
     let zip_bytes = if writes.is_empty() {
+        log("The stick already has every file in this release; no download is needed.");
         None
     } else {
         let asset = release
             .asset
             .as_ref()
             .ok_or("The release has no archive asset.")?;
+        log("Downloading the release archive…");
         let zip_bytes = services::download_asset(asset, |done, total| on_progress(done, total))
             .map_err(|error| error.to_string())?;
+        log(&format!(
+            "Archive downloaded ({:.1} MiB).",
+            zip_bytes.len() as f64 / 1048576.0
+        ));
         let expected = release
             .sha256
             .as_deref()
             .ok_or("This release has no SHA256SUMS entry for its archive.")?;
+        log("Verifying the archive checksum…");
         if !sha256(&zip_bytes).eq_ignore_ascii_case(expected) {
+            log("Checksum mismatch; nothing was written.");
             return Err(
                 "The release archive does not match SHA256SUMS. Nothing was written.".into(),
             );
         }
+        log("Archive checksum verified.");
         Some(zip_bytes)
     };
+    log("Writing the verified files…");
     let (written, new_copies, removed) =
         apply_planned(library, &manifest, &writes, &deletes, zip_bytes.as_deref())?;
-
-    Ok(format!(
+    let summary = format!(
         "LPSX {}. {written} files written, {new_copies} saved as .new, {removed} removed.",
         release.version
-    ))
+    );
+    log(&format!(
+        "Finished: {written} written, {new_copies} saved as .new, {removed} removed."
+    ));
+    Ok(summary)
 }
 
 #[cfg(test)]
