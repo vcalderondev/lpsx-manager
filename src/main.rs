@@ -10,6 +10,7 @@ mod library;
 mod migrate;
 mod ops;
 mod services;
+mod synth;
 mod update;
 
 fn main() -> eframe::Result {

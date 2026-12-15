@@ -67,6 +67,7 @@ There are no public native builds yet. The previous desktop manager is retired.
 - `src/autofill.rs` matches games and fills empty information and covers.
 - `src/backup.rs` copies and verifies a backup of the stick.
 - `src/migrate.rs` detects other frontends and applies a migration plan.
+- `src/synth.rs` renders scene MIDI into the WAV the dashboard plays.
 - `src/update.rs` installs and updates LPSX from published releases.
 - `src/services.rs` retrieves public metadata, covers, and release manifests.
 - `assets/` contains the LPSX mark and Outfit font. The font license is kept
