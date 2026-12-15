@@ -71,6 +71,9 @@ pub enum Kind {
     System,
     Core,
     App,
+    Config,
+    Options,
+    Remap,
 }
 
 impl Kind {
@@ -83,6 +86,9 @@ impl Kind {
             Self::System => "system",
             Self::Core => "core",
             Self::App => "app",
+            Self::Config => "config",
+            Self::Options => "options",
+            Self::Remap => "remap",
         }
     }
 }
@@ -145,8 +151,8 @@ fn exists(library: &Library, relative: &str) -> bool {
     fs::symlink_metadata(library.root.join(relative)).is_ok()
 }
 
-fn list_dirs(library: &Library, relative: &str) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(library.root.join(relative)) else {
+fn list_dirs(library: &Library, relative: impl AsRef<Path>) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(library.root.join(relative.as_ref())) else {
         return Vec::new();
     };
     let mut names = Vec::new();
@@ -466,6 +472,243 @@ fn lpsx_core_for(file: &str) -> Option<&'static str> {
         "fbneo" | "fbalpha" | "mame2003" | "mame2003_plus" => Some("fbneo"),
         _ => None,
     }
+}
+
+struct LpsxCore {
+    opt_name: &'static str,
+    prefix: &'static str,
+    built: bool,
+}
+
+const LPSX_CORES: [LpsxCore; 9] = [
+    LpsxCore {
+        opt_name: "PCSX-ReARMed",
+        prefix: "pcsx_rearmed_",
+        built: true,
+    },
+    LpsxCore {
+        opt_name: "FCEUmm",
+        prefix: "fceumm_",
+        built: true,
+    },
+    LpsxCore {
+        opt_name: "Snes9x",
+        prefix: "snes9x_",
+        built: true,
+    },
+    LpsxCore {
+        opt_name: "Genesis Plus GX",
+        prefix: "genesis_plus_gx_",
+        built: true,
+    },
+    LpsxCore {
+        opt_name: "Gambatte",
+        prefix: "gambatte_",
+        built: true,
+    },
+    LpsxCore {
+        opt_name: "gpSP",
+        prefix: "gpsp_",
+        built: true,
+    },
+    LpsxCore {
+        opt_name: "Mupen64Plus-Next",
+        prefix: "mupen64plus-",
+        built: true,
+    },
+    LpsxCore {
+        opt_name: "PPSSPP",
+        prefix: "ppsspp_",
+        built: true,
+    },
+    LpsxCore {
+        opt_name: "FinalBurn Neo",
+        prefix: "fbneo-",
+        built: false,
+    },
+];
+
+fn foreign_core_opt_name(name: &str) -> Option<&'static str> {
+    let name = name.to_lowercase();
+    Some(match name.as_str() {
+        "pcsx-rearmed"
+        | "pcsx-rearmed interpreter"
+        | "pcsx-rearmed neon"
+        | "pcsx1"
+        | "beetle psx"
+        | "beetle psx hw" => "PCSX-ReARMed",
+        "fceumm" | "nestopia" | "quicknes" | "mesen" => "FCEUmm",
+        "snes9x"
+        | "snes9x 2002"
+        | "snes9x 2005"
+        | "snes9x 2005 plus"
+        | "snes9x 2010"
+        | "bsnes-mercury performance" => "Snes9x",
+        "genesis plus gx" | "genesis plus gx wide" | "picodrive" => "Genesis Plus GX",
+        "gambatte" | "gearboy" | "tgb dual" | "sameboy" => "Gambatte",
+        "gpsp" | "mgba" | "vba next" | "vba-m" | "meteor" => "gpSP",
+        "mupen64plus-next" | "mupen64plus-next gles3" | "mupen64plus" => "Mupen64Plus-Next",
+        "ppsspp" => "PPSSPP",
+        "fbneo" | "fb alpha" | "fb alpha 2012" | "mame 2003" | "mame 2003-plus" => "FinalBurn Neo",
+        _ => return None,
+    })
+}
+
+fn lpsx_core_by_opt(opt_name: &str) -> Option<&'static LpsxCore> {
+    LPSX_CORES
+        .iter()
+        .find(|core| core.opt_name.eq_ignore_ascii_case(opt_name))
+}
+
+fn ra_config_dir(frontend: Frontend) -> Option<PathBuf> {
+    let root = PathBuf::from(retroarch_root(frontend)?);
+    Some(match frontend {
+        Frontend::Eris | Frontend::BleemSync => root.join("config/retroarch/config"),
+        Frontend::AutoBleem | Frontend::RetroBoot => root.join("config"),
+        Frontend::BleemSync0 => return None,
+    })
+}
+
+fn ra_remaps_dir(frontend: Frontend) -> Option<PathBuf> {
+    Some(ra_config_dir(frontend)?.join("remaps"))
+}
+
+fn ra_cfg_file(library: &Library, frontend: Frontend) -> Option<PathBuf> {
+    let root = PathBuf::from(retroarch_root(frontend)?);
+    let candidates = match frontend {
+        Frontend::Eris | Frontend::BleemSync => {
+            vec![root.join("config/retroarch/retroarch.cfg")]
+        }
+        Frontend::AutoBleem | Frontend::RetroBoot => {
+            vec![
+                root.join("retroarch.cfg"),
+                root.join("config/retroarch.cfg"),
+            ]
+        }
+        Frontend::BleemSync0 => Vec::new(),
+    };
+    candidates
+        .into_iter()
+        .find(|path| library.file_len(path).ok().flatten().is_some())
+}
+
+fn ra_core_options_file(library: &Library, frontend: Frontend) -> Option<PathBuf> {
+    let root = PathBuf::from(retroarch_root(frontend)?);
+    let candidates = match frontend {
+        Frontend::Eris | Frontend::BleemSync => {
+            vec![root.join("config/retroarch/retroarch-core-options.cfg")]
+        }
+        Frontend::AutoBleem | Frontend::RetroBoot => vec![
+            root.join("config/retroarch-core-options.cfg"),
+            root.join("retroarch-core-options.cfg"),
+        ],
+        Frontend::BleemSync0 => Vec::new(),
+    };
+    candidates
+        .into_iter()
+        .find(|path| library.file_len(path).ok().flatten().is_some())
+}
+
+fn parse_ra_cfg(text: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let mut value = value.trim();
+        if let Some(quoted) = value.strip_prefix('"') {
+            value = quoted.split('"').next().unwrap_or(quoted);
+        }
+        out.entry(key.to_owned()).or_insert(value.to_owned());
+    }
+    out
+}
+
+fn ra_cfg_to_string(cfg: &BTreeMap<String, String>) -> String {
+    let mut text = String::new();
+    for (key, value) in cfg {
+        text.push_str(&format!("{key} = \"{value}\"\n"));
+    }
+    text
+}
+
+fn is_portable_key(key: &str, same_driver: bool) -> bool {
+    if key.contains("path") || key.contains("directory") || key.ends_with("_dir") {
+        return false;
+    }
+    if matches!(
+        key,
+        "aspect_ratio_index"
+            | "video_scale_integer"
+            | "video_rotation"
+            | "video_allow_rotate"
+            | "fastforward_ratio"
+            | "slowmotion_ratio"
+            | "savestate_auto_index"
+            | "input_turbo_period"
+            | "input_duty_cycle"
+            | "input_analog_deadzone"
+            | "input_analog_sensitivity"
+            | "audio_volume"
+            | "audio_mute_enable"
+            | "menu_swap_ok_cancel_buttons"
+    ) || key.starts_with("rewind_")
+        || key.starts_with("cheevos_")
+        || key.starts_with("run_ahead_")
+        || (key.starts_with("input_player") && key.ends_with("_analog_dpad_mode"))
+        || key.starts_with("input_libretro_device_p")
+    {
+        return true;
+    }
+    same_driver
+        && ((key.starts_with("input_") && (key.ends_with("_btn") || key.ends_with("_axis")))
+            || matches!(
+                key,
+                "input_enable_hotkey"
+                    | "input_hotkey_block_delay"
+                    | "input_menu_toggle_gamepad_combo"
+                    | "input_quit_gamepad_combo"
+            ))
+}
+
+fn translate_ra_cfg(cfg: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let same_driver = cfg
+        .get("input_joypad_driver")
+        .is_some_and(|driver| driver == "udev");
+    cfg.iter()
+        .filter(|(key, _)| is_portable_key(key, same_driver))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+fn merged_cfg(
+    library: &Library,
+    destination: &Path,
+    foreign: &BTreeMap<String, String>,
+    prefix: Option<&str>,
+) -> (Vec<u8>, usize) {
+    let mut cfg = library
+        .read_file(destination)
+        .ok()
+        .map(|bytes| parse_ra_cfg(&decode(&bytes)))
+        .unwrap_or_default();
+    let before = cfg.len();
+    for (key, value) in foreign {
+        if prefix.is_some_and(|prefix| !key.starts_with(prefix)) {
+            continue;
+        }
+        cfg.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+    let added = cfg.len().saturating_sub(before);
+    (ra_cfg_to_string(&cfg).into_bytes(), added)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1358,6 +1601,7 @@ fn plan_retroarch(
         });
         *next += 1;
     }
+    plan_config(library, frontend, items, next);
 }
 
 fn plan_apps(library: &Library, frontend: Frontend, items: &mut Vec<Item>, next: &mut usize) {
@@ -1383,6 +1627,282 @@ fn plan_apps(library: &Library, frontend: Frontend, items: &mut Vec<Item>, next:
             detail: None,
         });
         *next += 1;
+    }
+}
+
+fn plan_config(library: &Library, frontend: Frontend, items: &mut Vec<Item>, next: &mut usize) {
+    if let Some(cfg_path) = ra_cfg_file(library, frontend)
+        && let Some(text) = read_text(library, &cfg_path)
+    {
+        let kept = translate_ra_cfg(&parse_ra_cfg(&text));
+        if kept.is_empty() {
+            items.push(Item {
+                id: format!("{}", *next + 1),
+                kind: Kind::Config,
+                action: Action::Skip,
+                frontend,
+                label: file_name(&cfg_path),
+                system: None,
+                sources: vec![cfg_path],
+                dest: None,
+                bytes: 0,
+                ops: Vec::new(),
+                reason: Some("nothing-portable".into()),
+                detail: None,
+            });
+            *next += 1;
+        } else {
+            let detail = kept.keys().cloned().collect::<Vec<_>>().join(", ");
+            for core in LPSX_CORES.iter().filter(|core| core.built) {
+                let destination = PathBuf::from("lpsx/retroarch/config")
+                    .join(core.opt_name)
+                    .join(format!("{}.cfg", core.opt_name));
+                let (bytes, _) = merged_cfg(library, &destination, &kept, None);
+                items.push(Item {
+                    id: format!("{}", *next + 1),
+                    kind: Kind::Config,
+                    action: Action::Convert,
+                    frontend,
+                    label: file_name(&cfg_path),
+                    system: None,
+                    sources: vec![cfg_path.clone()],
+                    dest: Some(destination.clone()),
+                    bytes: 0,
+                    ops: vec![Op::Write {
+                        to: destination,
+                        bytes,
+                    }],
+                    reason: None,
+                    detail: Some(detail.clone()),
+                });
+                *next += 1;
+            }
+        }
+    }
+
+    if let Some(options_path) = ra_core_options_file(library, frontend)
+        && let Some(text) = read_text(library, &options_path)
+    {
+        let all = parse_ra_cfg(&text);
+        for core in LPSX_CORES.iter().filter(|core| core.built) {
+            if !all.keys().any(|key| key.starts_with(core.prefix)) {
+                continue;
+            }
+            let destination = PathBuf::from("lpsx/retroarch/config")
+                .join(core.opt_name)
+                .join(format!("{}.opt", core.opt_name));
+            let (bytes, added) = merged_cfg(library, &destination, &all, Some(core.prefix));
+            if added == 0 {
+                continue;
+            }
+            items.push(Item {
+                id: format!("{}", *next + 1),
+                kind: Kind::Options,
+                action: Action::Convert,
+                frontend,
+                label: core.opt_name.to_owned(),
+                system: None,
+                sources: vec![options_path.clone()],
+                dest: Some(destination.clone()),
+                bytes: 0,
+                ops: vec![Op::Write {
+                    to: destination,
+                    bytes,
+                }],
+                reason: None,
+                detail: None,
+            });
+            *next += 1;
+        }
+    }
+
+    let Some(config_dir) = ra_config_dir(frontend) else {
+        return;
+    };
+    for folder in list_dirs(library, &config_dir) {
+        if folder.eq_ignore_ascii_case("remaps") {
+            continue;
+        }
+        let folder_path = config_dir.join(&folder);
+        let opt_name = foreign_core_opt_name(&folder);
+        for file in list_files(library, &folder_path) {
+            let ext = extension(&file);
+            if !matches!(ext.as_str(), "opt" | "cfg") {
+                continue;
+            }
+            let Some(opt_name) = opt_name else {
+                items.push(Item {
+                    id: format!("{}", *next + 1),
+                    kind: Kind::Options,
+                    action: Action::Skip,
+                    frontend,
+                    label: format!("{folder}/{}", file_name(&file)),
+                    system: None,
+                    sources: vec![file],
+                    dest: None,
+                    bytes: 0,
+                    ops: Vec::new(),
+                    reason: Some("no-core".into()),
+                    detail: None,
+                });
+                *next += 1;
+                continue;
+            };
+            let Some(core) = lpsx_core_by_opt(opt_name) else {
+                continue;
+            };
+            if !core.built {
+                items.push(Item {
+                    id: format!("{}", *next + 1),
+                    kind: Kind::Options,
+                    action: Action::Skip,
+                    frontend,
+                    label: format!("{folder}/{}", file_name(&file)),
+                    system: None,
+                    sources: vec![file],
+                    dest: None,
+                    bytes: 0,
+                    ops: Vec::new(),
+                    reason: Some("core-not-built".into()),
+                    detail: None,
+                });
+                *next += 1;
+                continue;
+            }
+            let Some(text) = read_text(library, &file) else {
+                continue;
+            };
+            let foreign = if ext == "cfg" {
+                translate_ra_cfg(&parse_ra_cfg(&text))
+            } else {
+                parse_ra_cfg(&text)
+            };
+            if foreign.is_empty() {
+                items.push(Item {
+                    id: format!("{}", *next + 1),
+                    kind: if ext == "cfg" {
+                        Kind::Config
+                    } else {
+                        Kind::Options
+                    },
+                    action: Action::Skip,
+                    frontend,
+                    label: format!("{folder}/{}", file_name(&file)),
+                    system: None,
+                    sources: vec![file],
+                    dest: None,
+                    bytes: 0,
+                    ops: Vec::new(),
+                    reason: Some("nothing-portable".into()),
+                    detail: None,
+                });
+                *next += 1;
+                continue;
+            }
+            let is_core = stem(&file).eq_ignore_ascii_case(&folder);
+            let destination =
+                PathBuf::from("lpsx/retroarch/config")
+                    .join(opt_name)
+                    .join(if is_core {
+                        format!("{opt_name}.{ext}")
+                    } else {
+                        file_name(&file)
+                    });
+            let (bytes, _) = merged_cfg(library, &destination, &foreign, None);
+            items.push(Item {
+                id: format!("{}", *next + 1),
+                kind: if ext == "cfg" {
+                    Kind::Config
+                } else {
+                    Kind::Options
+                },
+                action: Action::Convert,
+                frontend,
+                label: format!("{folder}/{}", file_name(&file)),
+                system: None,
+                sources: vec![file],
+                dest: Some(destination.clone()),
+                bytes: 0,
+                ops: vec![Op::Write {
+                    to: destination,
+                    bytes,
+                }],
+                reason: None,
+                detail: Some(format!("{} keys", foreign.len())),
+            });
+            *next += 1;
+        }
+    }
+
+    if let Some(remaps_dir) = ra_remaps_dir(frontend) {
+        let mut files = Vec::new();
+        walk(library, &remaps_dir, 2, &mut files);
+        for file in files {
+            if extension(&file) != "rmp" {
+                continue;
+            }
+            let relative = file.strip_prefix(&remaps_dir).unwrap_or(&file);
+            let folder = relative
+                .parent()
+                .and_then(|path| path.file_name())
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            let Some(opt_name) = foreign_core_opt_name(folder) else {
+                items.push(Item {
+                    id: format!("{}", *next + 1),
+                    kind: Kind::Remap,
+                    action: Action::Skip,
+                    frontend,
+                    label: relative.to_string_lossy().into_owned(),
+                    system: None,
+                    sources: vec![file],
+                    dest: None,
+                    bytes: 0,
+                    ops: Vec::new(),
+                    reason: Some("unknown-system".into()),
+                    detail: None,
+                });
+                *next += 1;
+                continue;
+            };
+            let is_core = stem(&file).eq_ignore_ascii_case(folder);
+            let destination = PathBuf::from("lpsx/retroarch/config/remaps")
+                .join(opt_name)
+                .join(if is_core {
+                    format!("{opt_name}.rmp")
+                } else {
+                    file_name(&file)
+                });
+            let exists_here = exists(library, &destination.to_string_lossy());
+            items.push(Item {
+                id: format!("{}", *next + 1),
+                kind: Kind::Remap,
+                action: if exists_here {
+                    Action::Skip
+                } else if is_core && !opt_name.eq_ignore_ascii_case(folder) {
+                    Action::Convert
+                } else {
+                    Action::Copy
+                },
+                frontend,
+                label: relative.to_string_lossy().into_owned(),
+                system: None,
+                sources: vec![file.clone()],
+                dest: Some(destination.clone()),
+                bytes: library.file_len(&file).ok().flatten().unwrap_or(0),
+                ops: if exists_here {
+                    Vec::new()
+                } else {
+                    vec![Op::Copy {
+                        from: file,
+                        to: destination,
+                    }]
+                },
+                reason: exists_here.then(|| "exists".to_owned()),
+                detail: None,
+            });
+            *next += 1;
+        }
     }
 }
 
@@ -1555,5 +2075,18 @@ mod tests {
         );
         assert_eq!(lpsx_core_for("snes9x2005_libretro.so"), Some("snes9x"));
         assert_eq!(thumb_name("A/B: C"), "A_B_ C");
+    }
+    #[test]
+    fn keeps_portable_retroarch_settings_only() {
+        let cfg = parse_ra_cfg(
+            "input_joypad_driver = \"udev\"\ninput_player1_a_btn = \"1\"\nvideo_driver = \"gl\"\nrewind_enable = \"true\"\nsavestate_directory = \":/savestates\"\ninput_player1_a_axis = \"2\"\n",
+        );
+        let kept = translate_ra_cfg(&cfg);
+        assert!(kept.contains_key("rewind_enable"));
+        assert!(kept.contains_key("input_player1_a_btn"));
+        assert!(kept.contains_key("input_player1_a_axis"));
+        assert!(!kept.contains_key("video_driver"));
+        assert!(!kept.contains_key("savestate_directory"));
+        assert_eq!(foreign_core_opt_name("Snes9x 2005"), Some("Snes9x"));
     }
 }
