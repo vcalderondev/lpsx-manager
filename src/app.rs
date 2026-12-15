@@ -48,6 +48,18 @@ fn nav_item(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+fn page_intro(ui: &mut egui::Ui, eyebrow: &str, title: &str, description: &str) {
+    ui.label(
+        RichText::new(eyebrow)
+            .family(theme::medium())
+            .size(12.0)
+            .color(theme::TEXT_3),
+    );
+    ui.heading(title);
+    ui.label(RichText::new(description).color(theme::TEXT_2));
+    ui.add_space(8.0);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Library,
@@ -902,6 +914,12 @@ impl Manager {
                     .id_salt(&game.key)
                     .show(ui, |ui| {
                         ui.add_enabled_ui(self.pending.is_none(), |ui| {
+                            ui.label(
+                                RichText::new("GAME")
+                                    .family(theme::medium())
+                                    .size(12.0)
+                                    .color(theme::TEXT_3),
+                            );
                             ui.heading(&game.metadata.title);
                             ui.collapsing("USB files", |ui| {
                                 ui.label(format!("Folder · {}", game.dir.display()));
@@ -1143,7 +1161,12 @@ impl Manager {
     }
 
     fn updates(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        ui.heading("Updates");
+        page_intro(
+            ui,
+            "UPDATES",
+            "Updates",
+            "Install or update LPSX on the selected stick from the latest published release.",
+        );
         if let Some(library) = &self.library
             && let Some(version) = &library.version
         {
@@ -1245,7 +1268,12 @@ impl Manager {
     }
 
     fn check_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        ui.heading("Library check");
+        page_intro(
+            ui,
+            "LIBRARY CHECK",
+            "Library check",
+            "Find misplaced games, incomplete metadata and disc files that would stop LPSX from listing or starting them.",
+        );
         if self.library.is_none() {
             ui.label("Open a USB library first.");
             return;
@@ -1260,7 +1288,6 @@ impl Manager {
             self.run_check(ctx);
         }
         let Some(issues) = self.issues.clone() else {
-            ui.label("Check the stick to find misplaced files, missing metadata files and incomplete disc sets.");
             return;
         };
         if issues.is_empty() {
@@ -1315,8 +1342,12 @@ impl Manager {
     }
 
     fn bulk_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        ui.heading("Bulk autocomplete");
-        ui.label("Only certain matches fill empty information and missing covers. Existing data is kept, and matches that need review are left for you.");
+        page_intro(
+            ui,
+            "BULK AUTOCOMPLETE",
+            "Bulk autocomplete",
+            "Only certain matches fill empty information and missing covers. Existing data is kept, and matches that need review are left for you.",
+        );
         if self.library.is_none() {
             ui.label("Open a USB library first.");
             return;
@@ -1366,8 +1397,12 @@ impl Manager {
     }
 
     fn backup_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        ui.heading("Backup");
-        ui.label("Copy the USB stick to a folder on this computer. The stick is only read; every backup file is verified after it is written.");
+        page_intro(
+            ui,
+            "BACKUP",
+            "Backup",
+            "Copy the USB stick to a folder on this computer. The stick is only read; every backup file is verified after it is written.",
+        );
         if self.library.is_none() {
             ui.label("Open a USB library first.");
             return;
@@ -1423,8 +1458,12 @@ impl Manager {
     }
 
     fn migrate_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        ui.heading("Migrate from another frontend");
-        ui.label("Project Eris, BleemSync, AutoBleem and RetroBoot games can be copied into LPSX. The plan only reads; applying it never overwrites an existing destination and makes a backup first.");
+        page_intro(
+            ui,
+            "MIGRATE",
+            "Migrate from another frontend",
+            "Project Eris, BleemSync, AutoBleem and RetroBoot games can be copied into LPSX. The plan only reads; applying it never overwrites an existing destination and makes a backup first.",
+        );
         if self.library.is_none() {
             ui.label("Open a USB library first.");
             return;
@@ -1579,8 +1618,12 @@ impl Manager {
     }
 
     fn music_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        ui.heading("Music");
-        ui.label("Find scenes with original music for the games on the stick. Existing music.ogg or music.wav files are never replaced.");
+        page_intro(
+            ui,
+            "MUSIC",
+            "Music",
+            "Find scenes with original music for the games on the stick. Existing music.ogg or music.wav files are never replaced.",
+        );
         if self.library.is_none() {
             ui.label("Open a USB library first.");
             return;
