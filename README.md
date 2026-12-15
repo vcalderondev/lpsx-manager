@@ -30,15 +30,19 @@ Choose individual fields or **Select all** before copying them into the editor.
 - **Set cover**, **Set background**, **Set disc / cartridge** and **Set logo**
   write each image at the size and format LPSX expects. Project Eris libraries
   keep `regional.db` in sync when their game information changes.
+- **Library check** finds loose or misplaced disc files, missing `Game.ini` files,
+  mismatched `Discs=` values, missing `.cue` tracks and ROMs in subfolders, then
+  offers a verified repair for each issue it can fix.
+- **Bulk autocomplete** applies only certain matches to games missing information
+  or covers. Existing data is kept, and results that need review are reported.
 - **Reload** reads the selected library again. Use **Close** before removing it.
 - **Updates** looks up the latest console release and verifies its manifest when
   a checksum is available. **Install or update on this USB stick** downloads the
   release, verifies every file, and preserves settings, saves, games and edited
   configuration files.
 
-The Rust build is a development preview. Library repair, bulk tools, migration,
-scenes and music, and the remaining workflows tracked by the workspace parity
-matrix are pending.
+The Rust build is a development preview. Migration, scenes and music, and the
+remaining workflows tracked by the workspace parity matrix are pending.
 
 ## Public builds
 
@@ -51,6 +55,8 @@ There are no public native builds yet. The previous desktop manager is retired.
 - `src/ops.rs` adds, removes and edits games and their artwork.
 - `src/images.rs` converts artwork to the formats the console reads.
 - `src/eris.rs` keeps Project Eris' `regional.db` in sync.
+- `src/health.rs` checks a library and applies verified repairs.
+- `src/autofill.rs` matches games and fills empty information and covers.
 - `src/update.rs` installs and updates LPSX from published releases.
 - `src/services.rs` retrieves public metadata, covers, and release manifests.
 - `assets/` contains the LPSX mark and Outfit font. The font license is kept

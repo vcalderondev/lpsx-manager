@@ -54,7 +54,7 @@ pub struct System {
     pub games: Vec<Game>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Library {
     pub root: PathBuf,
     pub systems: Vec<System>,
@@ -371,6 +371,25 @@ impl Library {
         Ok(())
     }
 
+    /// Move a file or folder inside the selected stick, falling back to a verified copy.
+    pub fn move_path(&self, from: &Path, to: &Path) -> Result<(), String> {
+        let source = checked(&self.root, from)?;
+        let target = checked(&self.root, to)?;
+        if source == target {
+            return Ok(());
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        match fs::rename(&source, &target) {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                self.copy_verified(to, &source)?;
+                self.remove(from, false)
+            }
+        }
+    }
+
     pub fn save_metadata(&self, game: &Game, info: &Metadata) -> Result<(), String> {
         if info.title.trim().is_empty() {
             return Err("Enter a title.".into());
@@ -539,7 +558,7 @@ fn optional_text(root: &Path, relative: &Path) -> Option<String> {
         .map(|bytes| decode(&bytes))
 }
 
-fn decode(bytes: &[u8]) -> String {
+pub(crate) fn decode(bytes: &[u8]) -> String {
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),

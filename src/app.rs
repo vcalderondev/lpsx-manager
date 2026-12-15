@@ -1,4 +1,5 @@
 use crate::{
+    autofill, health,
     images::ArtKind,
     library::{Game, Layout, Library, Metadata, System},
     ops, services,
@@ -19,6 +20,8 @@ const MAX_ART_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Library,
+    Check,
+    Bulk,
     Updates,
 }
 
@@ -31,6 +34,14 @@ enum Loaded {
     Search(services::SearchResults),
     Releases(Option<services::Release>),
     VerifiedManifest(Option<services::ReleaseManifest>),
+    Issues {
+        library: Library,
+        issues: Vec<health::Issue>,
+    },
+    Bulk {
+        library: Library,
+        outcomes: Vec<autofill::Outcome>,
+    },
 }
 
 pub struct Manager {
@@ -53,6 +64,8 @@ pub struct Manager {
     error: bool,
     confirm_close: bool,
     confirm_remove: Option<Game>,
+    issues: Option<Vec<health::Issue>>,
+    bulk: Option<Vec<autofill::Outcome>>,
 }
 
 impl Manager {
@@ -101,6 +114,8 @@ impl Manager {
             error: false,
             confirm_close: false,
             confirm_remove: None,
+            issues: None,
+            bulk: None,
         }
     }
 
@@ -181,6 +196,8 @@ impl Manager {
                 self.library = Some(Arc::new(library));
                 self.select(ctx, selected);
                 self.status = notice;
+                self.issues = None;
+                self.bulk = None;
             }
             Ok(Loaded::Search(matches)) => {
                 self.match_index = if matches.results.is_empty() {
@@ -212,6 +229,25 @@ impl Manager {
                     .map(|m| format!("Verified {} files in the release manifest.", m.files.len()))
                     .unwrap_or_else(|| "This release has no manifest.".into());
                 self.verified_manifest = manifest;
+            }
+            Ok(Loaded::Issues { library, issues }) => {
+                self.status = health::summary(&issues);
+                self.error = false;
+                self.library = Some(Arc::new(library));
+                self.issues = Some(issues);
+            }
+            Ok(Loaded::Bulk { library, outcomes }) => {
+                let changed = outcomes
+                    .iter()
+                    .filter(|outcome| !outcome.filled.is_empty())
+                    .count();
+                self.status = format!(
+                    "Autocomplete processed {} games; {changed} changed.",
+                    outcomes.len()
+                );
+                self.error = false;
+                self.library = Some(Arc::new(library));
+                self.bulk = Some(outcomes);
             }
             Err(error) => self.set_error(error),
         }
@@ -396,6 +432,8 @@ impl Manager {
                 ui.heading("LPSX Manager");
                 ui.add_space(18.0);
                 ui.selectable_value(&mut self.view, View::Library, "Library");
+                ui.selectable_value(&mut self.view, View::Check, "Library check");
+                ui.selectable_value(&mut self.view, View::Bulk, "Bulk autocomplete");
                 ui.selectable_value(&mut self.view, View::Updates, "Updates");
             });
     }
@@ -883,6 +921,138 @@ impl Manager {
             ui.label("No LPSX release is available.");
         }
     }
+
+    fn run_check(&mut self, ctx: &Context) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        self.issues = None;
+        self.start(ctx, "Checking the library…", move || {
+            let issues = health::check_library(&library)?;
+            Ok(Loaded::Issues {
+                library: (*library).clone(),
+                issues,
+            })
+        });
+    }
+
+    fn apply_fix(&mut self, ctx: &Context, fix: health::Fix) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let root = library.root.clone();
+        self.start(ctx, "Repairing the library…", move || {
+            health::apply_fix(&library, &fix)?;
+            let library = Library::open(root)?;
+            let issues = health::check_library(&library)?;
+            Ok(Loaded::Issues { library, issues })
+        });
+    }
+
+    fn check_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
+        ui.heading("Library check");
+        if self.library.is_none() {
+            ui.label("Open a USB library first.");
+            return;
+        }
+        if ui
+            .add_enabled(
+                self.pending.is_none(),
+                egui::Button::new("Check the library"),
+            )
+            .clicked()
+        {
+            self.run_check(ctx);
+        }
+        let Some(issues) = self.issues.clone() else {
+            ui.label("Check the stick to find misplaced files, missing metadata files and incomplete disc sets.");
+            return;
+        };
+        if issues.is_empty() {
+            ui.label("No problems found.");
+            return;
+        }
+        ui.label(health::summary(&issues));
+        ui.separator();
+        let mut repair = None;
+        egui::ScrollArea::vertical()
+            .id_salt("issues")
+            .show(ui, |ui| {
+                for issue in &issues {
+                    let color = match issue.severity {
+                        health::Severity::Error => Color32::from_rgb(255, 107, 107),
+                        health::Severity::Warning => Color32::from_rgb(255, 196, 0),
+                        health::Severity::Info => Color32::LIGHT_GRAY,
+                    };
+                    ui.label(RichText::new(&issue.title).strong().color(color));
+                    ui.label(&issue.detail);
+                    if let Some(path) = &issue.where_path {
+                        ui.small(path);
+                    }
+                    if let Some(fix) = &issue.fix
+                        && ui
+                            .add_enabled(self.pending.is_none(), egui::Button::new(&fix.label))
+                            .clicked()
+                    {
+                        repair = Some(fix.clone());
+                    }
+                    ui.separator();
+                }
+            });
+        if let Some(fix) = repair {
+            self.apply_fix(ctx, fix);
+        }
+    }
+
+    fn run_autocomplete(&mut self, ctx: &Context) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let root = library.root.clone();
+        self.bulk = None;
+        self.start(ctx, "Autocompleting missing information…", move || {
+            let outcomes = autofill::autocomplete(&library);
+            Ok(Loaded::Bulk {
+                library: Library::open(root)?,
+                outcomes,
+            })
+        });
+    }
+
+    fn bulk_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
+        ui.heading("Bulk autocomplete");
+        ui.label("Only certain matches fill empty information and missing covers. Existing data is kept, and matches that need review are left for you.");
+        if self.library.is_none() {
+            ui.label("Open a USB library first.");
+            return;
+        }
+        if ui
+            .add_enabled(
+                self.pending.is_none(),
+                egui::Button::new("Autocomplete games"),
+            )
+            .clicked()
+        {
+            self.run_autocomplete(ctx);
+        }
+        let Some(outcomes) = self.bulk.clone() else {
+            return;
+        };
+        ui.separator();
+        egui::ScrollArea::vertical().id_salt("bulk").show(ui, |ui| {
+            for outcome in &outcomes {
+                ui.label(RichText::new(&outcome.title).strong());
+                if !outcome.filled.is_empty() {
+                    ui.label(format!("Filled: {}", outcome.filled.join(", ")));
+                }
+                ui.label(&outcome.note);
+                if outcome.needs_review {
+                    ui.small("Needs review");
+                }
+                ui.separator();
+            }
+        });
+    }
 }
 
 const SEARCH_FIELDS: [&str; 7] = [
@@ -1054,6 +1224,8 @@ impl eframe::App for Manager {
         }
         egui::CentralPanel::default().show(ctx, |ui| match self.view {
             View::Library => self.library_view(ui, ctx),
+            View::Check => self.check_view(ui, ctx),
+            View::Bulk => self.bulk_view(ui, ctx),
             View::Updates => self.updates(ui, ctx),
         });
     }
