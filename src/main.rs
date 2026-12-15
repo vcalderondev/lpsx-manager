@@ -13,6 +13,7 @@ mod music;
 mod ops;
 mod services;
 mod synth;
+mod theme;
 mod update;
 mod xa_audio;
 

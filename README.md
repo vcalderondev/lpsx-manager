@@ -8,7 +8,8 @@ application lives here. The browser administrator and the public API live in
 
 The interface uses egui with eframe, and Rust handles disk operations and
 communication with the public LPSX services. Cargo builds the app independently
-of the web repository.
+of the web repository. Its visual language follows the website: black surfaces,
+white type, Outfit, a floating sidebar, rounded pill controls and cover cards.
 
 ```sh
 cargo run --locked
@@ -67,6 +68,7 @@ There are no public native builds yet. The previous desktop manager is retired.
 ## Source layout
 
 - `src/app.rs` contains the native screens and background work.
+- `src/theme.rs` holds the colours, fonts and control styling shared with the web look.
 - `src/library.rs` reads the USB layouts and verifies file writes.
 - `src/ops.rs` adds, removes and edits games and their artwork.
 - `src/images.rs` converts artwork to the formats the console reads.
@@ -81,7 +83,7 @@ There are no public native builds yet. The previous desktop manager is retired.
 - `src/synth.rs` renders scene MIDI into the WAV the dashboard plays.
 - `src/update.rs` installs and updates LPSX from published releases.
 - `src/services.rs` retrieves public metadata, covers, and release manifests.
-- `assets/` contains the LPSX mark and Outfit font. The font license is kept
-  alongside the font.
+- `assets/` contains the LPSX mark and Outfit regular, medium, semibold and bold
+  fonts. The font license is kept alongside the fonts.
 
 LPSX Manager is distributed under [GPL-3.0](LICENSE).
