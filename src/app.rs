@@ -639,160 +639,200 @@ impl Manager {
                     .inner_margin(egui::Margin::symmetric(16, 22)),
             )
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("sidebar")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            if let Some(mark) = &self.mark {
-                                ui.add(
-                                    egui::Image::new(mark)
-                                        .fit_to_exact_size(egui::vec2(18.0, 31.0)),
-                                );
-                            }
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                ui.label(
-                                    RichText::new("LPSX")
-                                        .family(theme::bold())
-                                        .size(20.0)
-                                        .color(theme::TEXT),
-                                );
-                                ui.label(
-                                    RichText::new("PSX")
-                                        .family(theme::semibold())
-                                        .size(20.0)
-                                        .color(theme::ACCENT),
-                                );
-                            });
-                        });
-                        ui.add_space(18.0);
-                        let mut open = false;
-                        let mut close = false;
-                        ui::inset_frame().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            if let Some(library) = self.library.clone() {
-                                let name = library
-                                    .root
-                                    .file_name()
-                                    .map(|name| name.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| library.root.to_string_lossy().into_owned());
+                let available = ui.available_size();
+                let body_height = (available.y - 100.0).max(0.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(available.x, body_height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("sidebar")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui::brand_icon(ui, ui::USB, 13.0, theme::ACCENT);
-                                    ui.scope(|ui| {
-                                        ui.set_max_width((ui.available_width() - 28.0).max(40.0));
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if let Some(mark) = &self.mark {
                                         ui.add(
-                                            egui::Label::new(
-                                                RichText::new(name)
-                                                    .family(theme::medium())
-                                                    .color(theme::TEXT),
-                                            )
-                                            .truncate(),
+                                            egui::Image::new(mark)
+                                                .fit_to_exact_size(egui::vec2(18.0, 31.0)),
+                                        );
+                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.label(
+                                            RichText::new("LPSX")
+                                                .family(theme::bold())
+                                                .size(20.0)
+                                                .color(theme::TEXT),
+                                        );
+                                        ui.label(
+                                            RichText::new("PSX")
+                                                .family(theme::semibold())
+                                                .size(20.0)
+                                                .color(theme::ACCENT),
                                         );
                                     });
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui::icon_button(
-                                                ui,
-                                                ui::EJECT,
-                                                self.pending.is_none(),
-                                            )
-                                            .on_hover_text("Close stick")
-                                            .clicked()
-                                            {
-                                                close = true;
-                                            }
+                                });
+                                ui.add_space(18.0);
+                                let mut open = false;
+                                let mut close = false;
+                                ui::inset_frame().show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    if let Some(library) = self.library.clone() {
+                                        let name = library
+                                            .root
+                                            .file_name()
+                                            .map(|name| name.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| {
+                                                library.root.to_string_lossy().into_owned()
+                                            });
+                                        ui.horizontal(|ui| {
+                                            ui::brand_icon(ui, ui::USB, 13.0, theme::ACCENT);
+                                            ui.scope(|ui| {
+                                                ui.set_max_width(
+                                                    (ui.available_width() - 28.0).max(40.0),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(name)
+                                                            .family(theme::medium())
+                                                            .color(theme::TEXT),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            });
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui::icon_button(
+                                                        ui,
+                                                        ui::EJECT,
+                                                        self.pending.is_none(),
+                                                    )
+                                                    .on_hover_text("Close stick")
+                                                    .clicked()
+                                                    {
+                                                        close = true;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        let mut details = Vec::new();
+                                        if let Some(version) = &library.version {
+                                            details.push(format!("LPSX {version}"));
+                                        } else if library.has_eris {
+                                            details.push("Project Eris".to_owned());
+                                        } else if !library.has_lpsx {
+                                            details.push("LPSX not installed".to_owned());
+                                        }
+                                        let games: usize = library
+                                            .systems
+                                            .iter()
+                                            .map(|system| system.games.len())
+                                            .sum();
+                                        details.push(format!("{games} games"));
+                                        ui.small(details.join(" · "));
+                                    } else {
+                                        ui.horizontal(|ui| {
+                                            ui::brand_icon(ui, ui::USB, 13.0, theme::TEXT_3);
+                                            ui.label(
+                                                RichText::new("No stick open")
+                                                    .family(theme::medium())
+                                                    .color(theme::TEXT_2),
+                                            );
+                                        });
+                                        ui.add_space(4.0);
+                                        if ui::button(
+                                            ui,
+                                            Some(ui::FOLDER_OPEN),
+                                            "Open USB folder",
+                                            self.pending.is_none(),
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
+                                            open = true;
+                                        }
+                                    }
+                                });
+                                if open {
+                                    self.open_folder(ctx);
+                                } else if close {
+                                    self.close_library(ctx);
+                                }
+                                ui.add_space(18.0);
+                                for (view, code, label) in [
+                                    (View::Library, ui::GAMEPAD, "Library"),
+                                    (View::Check, ui::STETHOSCOPE, "Library check"),
+                                    (View::Bulk, ui::WAND, "Bulk autocomplete"),
+                                    (View::Backup, ui::BOX_ARCHIVE, "Backup"),
+                                    (View::Migrate, ui::RIGHT_TO_BRACKET, "Migrate"),
+                                    (View::Music, ui::MUSIC, "Music"),
+                                    (View::Updates, ui::CLOUD_ARROW_DOWN, "Update LPSX"),
+                                ] {
+                                    let selected = self.view == view;
+                                    if ui::nav_item(ui, code, label, selected).clicked() {
+                                        self.view = view;
+                                    }
+                                }
+                                ui.add_space(12.0);
+                                if self.pending.is_some() {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(
+                                            RichText::new("Working…")
+                                                .size(13.0)
+                                                .color(theme::TEXT_2),
+                                        );
+                                    });
+                                }
+                                if !self.status.is_empty() {
+                                    ui.label(RichText::new(&self.status).size(13.0).color(
+                                        if self.error {
+                                            theme::DANGER
+                                        } else {
+                                            theme::TEXT_2
                                         },
-                                    );
-                                });
-                                let mut details = Vec::new();
-                                if let Some(version) = &library.version {
-                                    details.push(format!("LPSX {version}"));
-                                } else if library.has_eris {
-                                    details.push("Project Eris".to_owned());
-                                } else if !library.has_lpsx {
-                                    details.push("LPSX not installed".to_owned());
+                                    ));
                                 }
-                                let games: usize = library
-                                    .systems
-                                    .iter()
-                                    .map(|system| system.games.len())
-                                    .sum();
-                                details.push(format!("{games} games"));
-                                ui.small(details.join(" · "));
-                            } else {
-                                ui.horizontal(|ui| {
-                                    ui::brand_icon(ui, ui::USB, 13.0, theme::TEXT_3);
-                                    ui.label(
-                                        RichText::new("No stick open")
-                                            .family(theme::medium())
-                                            .color(theme::TEXT_2),
-                                    );
-                                });
-                                ui.add_space(4.0);
-                                if ui::button(
-                                    ui,
-                                    Some(ui::FOLDER_OPEN),
-                                    "Open USB folder",
-                                    self.pending.is_none(),
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    open = true;
-                                }
-                            }
-                        });
-                        if open {
-                            self.open_folder(ctx);
-                        } else if close {
-                            self.close_library(ctx);
-                        }
-                        ui.add_space(18.0);
-                        for (view, code, label) in [
-                            (View::Library, ui::GAMEPAD, "Library"),
-                            (View::Check, ui::STETHOSCOPE, "Library check"),
-                            (View::Bulk, ui::WAND, "Bulk autocomplete"),
-                            (View::Backup, ui::BOX_ARCHIVE, "Backup"),
-                            (View::Migrate, ui::RIGHT_TO_BRACKET, "Migrate"),
-                            (View::Music, ui::MUSIC, "Music"),
-                            (View::Updates, ui::CLOUD_ARROW_DOWN, "Update LPSX"),
-                        ] {
-                            let selected = self.view == view;
-                            if ui::nav_item(ui, code, label, selected).clicked() {
-                                self.view = view;
-                            }
-                        }
-                        ui.add_space(12.0);
-                        if self.pending.is_some() {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(RichText::new("Working…").size(13.0).color(theme::TEXT_2));
                             });
-                        }
-                        if !self.status.is_empty() {
-                            ui.label(RichText::new(&self.status).size(13.0).color(if self.error {
-                                theme::DANGER
-                            } else {
-                                theme::TEXT_2
-                            }));
-                        }
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            ui::icon(ui, ui::GLOBE, 12.0, theme::TEXT_3);
-                            ui.hyperlink_to(
-                                RichText::new("lpsx.dev").size(13.0).color(theme::TEXT_3),
-                                "https://lpsx.dev",
-                            );
-                        });
-                        ui.label(
-                            RichText::new(concat!("LPSX Manager ", env!("CARGO_PKG_VERSION")))
-                                .size(11.5)
-                                .color(theme::TEXT_3),
+                    },
+                );
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.label(
+                        RichText::new(concat!("LPSX Manager ", env!("CARGO_PKG_VERSION")))
+                            .size(11.5)
+                            .color(theme::TEXT_3),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
+                        ui::icon(ui, ui::GLOBE, 12.0, theme::TEXT_3);
+                        ui.hyperlink_to(
+                            RichText::new("lpsx.dev").size(13.0).color(theme::TEXT_3),
+                            "https://lpsx.dev",
                         );
+                        if ui::small_primary_button(ui, Some(ui::HEART), "Donate", true)
+                            .on_hover_text("Support LPSX with a donation on PayPal")
+                            .clicked()
+                        {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                "https://paypal.me/VictorCalderonOyarce",
+                            ));
+                        }
+                        if ui::brand_icon_button(ui, ui::LINKEDIN, true)
+                            .on_hover_text("LinkedIn")
+                            .clicked()
+                        {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                "https://www.linkedin.com/in/vcalderondev/",
+                            ));
+                        }
                     });
+                    ui.add_space(4.0);
+                    ui.separator();
+                });
             });
     }
 

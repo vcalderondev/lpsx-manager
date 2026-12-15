@@ -37,6 +37,8 @@ pub const CLOUD_ARROW_DOWN: &str = "\u{f0ed}";
 pub const SAVE: &str = "\u{f0c7}";
 pub const COPY: &str = "\u{f0c5}";
 pub const TERMINAL: &str = "\u{f120}";
+pub const HEART: &str = "\u{f004}";
+pub const LINKEDIN: &str = "\u{f08c}";
 
 pub struct GameCard<'a> {
     pub width: f32,
@@ -178,6 +180,33 @@ pub fn small_button(ui: &mut Ui, code: Option<&str>, label: &str, enabled: bool)
     ui.add_enabled(enabled, button)
 }
 
+pub fn small_primary_button(
+    ui: &mut Ui,
+    code: Option<&str>,
+    label: &str,
+    enabled: bool,
+) -> Response {
+    let (color, fill, stroke) = if enabled {
+        (
+            Color32::BLACK,
+            Color32::WHITE,
+            Stroke::new(1.0_f32, Color32::WHITE),
+        )
+    } else {
+        (
+            theme::TEXT_3,
+            theme::SURFACE_3,
+            Stroke::new(1.0_f32, theme::LINE),
+        )
+    };
+    let button = egui::Button::new(action_label(code, label, color, 12.0, 13.0))
+        .corner_radius(CornerRadius::same(16))
+        .min_size(Vec2::new(0.0, 32.0))
+        .fill(fill)
+        .stroke(stroke);
+    ui.add_enabled(enabled, button)
+}
+
 pub fn page_header(ui: &mut Ui, code: &str, eyebrow: &str, title: &str, description: &str) {
     ui.horizontal(|ui| {
         icon(ui, code, 13.0, theme::TEXT_3);
@@ -275,6 +304,43 @@ pub fn icon_button(ui: &mut Ui, code: &str, enabled: bool) -> Response {
             Align2::CENTER_CENTER,
             code,
             FontId::new(13.0, solid()),
+            if enabled {
+                if response.hovered() {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_2
+                }
+            } else {
+                theme::TEXT_3
+            },
+        );
+    }
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+pub fn brand_icon_button(ui: &mut Ui, code: &str, enabled: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(26.0, 26.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if ui.is_rect_visible(rect) {
+        if enabled && response.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(8), theme::SURFACE_3);
+        }
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            code,
+            FontId::new(14.0, brands()),
             if enabled {
                 if response.hovered() {
                     theme::TEXT
