@@ -1,5 +1,5 @@
-//! Visual tokens shared with the web manager: black surfaces, white type, one accent,
-//! Outfit type and rounded pill controls.
+//! Native desktop visual tokens derived from the LPSX guidelines: navy-black canvas,
+//! white type, one accent, glass surfaces, Outfit type and rounded controls.
 
 use eframe::egui::{
     self, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke,
@@ -7,12 +7,19 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
-pub const BG: Color32 = Color32::from_rgb(0, 0, 0);
-pub const SURFACE: Color32 = Color32::from_rgb(10, 10, 11);
-pub const SURFACE_2: Color32 = Color32::from_rgb(18, 18, 20);
-pub const SURFACE_3: Color32 = Color32::from_rgb(26, 26, 29);
+pub const BG: Color32 = Color32::from_rgb(4, 6, 8);
+pub const SURFACE: Color32 = Color32::from_rgb(10, 16, 26);
+pub const SURFACE_2: Color32 = Color32::from_rgb(16, 25, 38);
+pub const SURFACE_3: Color32 = Color32::from_rgb(24, 36, 53);
 pub const LINE: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 20);
 pub const LINE_STRONG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 42);
+pub const GLASS: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 20);
+pub const GLASS_HOVER: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 32);
+pub const GLASS_SELECTED: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 44);
+pub const GLASS_EDGE: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 38);
+pub const GLASS_EDGE_STRONG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 110);
+pub const GLASS_CARD: Color32 = Color32::from_rgba_unmultiplied_const(13, 22, 36, 232);
+pub const FOCUS: Color32 = Color32::WHITE;
 pub const TEXT: Color32 = Color32::from_rgb(250, 250, 252);
 pub const TEXT_2: Color32 = Color32::from_rgba_unmultiplied_const(235, 235, 240, 199);
 pub const TEXT_3: Color32 = Color32::from_rgba_unmultiplied_const(235, 235, 240, 133);
@@ -123,7 +130,7 @@ pub fn apply(ctx: &Context) {
         style.spacing.menu_margin = egui::Margin::same(8);
         style
             .text_styles
-            .insert(TextStyle::Heading, FontId::new(30.0, semibold()));
+            .insert(TextStyle::Heading, FontId::new(32.0, semibold()));
         style
             .text_styles
             .insert(TextStyle::Body, FontId::new(16.0, FontFamily::Proportional));

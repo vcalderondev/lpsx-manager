@@ -21,8 +21,13 @@ enum View {
     Bulk,
     Backup,
     Migrate,
-    Music,
     Updates,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LibraryMode {
+    Games,
+    Music,
 }
 
 enum Loaded {
@@ -200,6 +205,7 @@ fn update_snapshot(progress: &Option<Arc<Mutex<UpdateProgress>>>) -> Option<Upda
 
 pub struct Manager {
     view: View,
+    library_mode: LibraryMode,
     library: Option<Arc<Library>>,
     platform: Option<String>,
     selected: Option<String>,
@@ -250,6 +256,7 @@ impl Manager {
 
         Self {
             view: View::Library,
+            library_mode: LibraryMode::Games,
             library: None,
             platform: None,
             selected: None,
@@ -363,6 +370,7 @@ impl Manager {
                     self.platform = None;
                     self.filter.clear();
                     self.gap_filter = GapFilter::All;
+                    self.library_mode = LibraryMode::Games;
                 }
                 self.library = Some(Arc::new(library));
                 self.library_generation = self.library_generation.wrapping_add(1);
@@ -483,6 +491,7 @@ impl Manager {
             return;
         }
         self.library = None;
+        self.library_mode = LibraryMode::Games;
         self.select(ctx, None);
         self.status.clear();
     }
@@ -657,21 +666,12 @@ impl Manager {
                                                 .fit_to_exact_size(egui::vec2(18.0, 31.0)),
                                         );
                                     }
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        ui.label(
-                                            RichText::new("LPSX")
-                                                .family(theme::bold())
-                                                .size(20.0)
-                                                .color(theme::TEXT),
-                                        );
-                                        ui.label(
-                                            RichText::new("PSX")
-                                                .family(theme::semibold())
-                                                .size(20.0)
-                                                .color(theme::ACCENT),
-                                        );
-                                    });
+                                    ui.label(
+                                        RichText::new("LPSX")
+                                            .family(theme::bold())
+                                            .size(20.0)
+                                            .color(theme::TEXT),
+                                    );
                                 });
                                 ui.add_space(18.0);
                                 let mut open = false;
@@ -767,7 +767,6 @@ impl Manager {
                                     (View::Bulk, ui::WAND, "Bulk autocomplete"),
                                     (View::Backup, ui::BOX_ARCHIVE, "Backup"),
                                     (View::Migrate, ui::RIGHT_TO_BRACKET, "Migrate"),
-                                    (View::Music, ui::MUSIC, "Music"),
                                     (View::Updates, ui::CLOUD_ARROW_DOWN, "Update LPSX"),
                                 ] {
                                     let selected = self.view == view;
@@ -1059,6 +1058,42 @@ impl Manager {
             self.reload_library(ctx);
             return;
         }
+        let mut next_mode = self.library_mode;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if ui::section_tab(
+                ui,
+                ui::GAMEPAD,
+                "Games",
+                self.library_mode == LibraryMode::Games,
+            )
+            .clicked()
+            {
+                next_mode = LibraryMode::Games;
+            }
+            if ui::section_tab(
+                ui,
+                ui::MUSIC,
+                "Music",
+                self.library_mode == LibraryMode::Music,
+            )
+            .clicked()
+            {
+                next_mode = LibraryMode::Music;
+            }
+        });
+        if next_mode != self.library_mode {
+            self.library_mode = next_mode;
+            if self.library_mode == LibraryMode::Music && self.music_rows.is_none() {
+                self.run_music(ctx);
+            }
+        }
+        if self.library_mode == LibraryMode::Music {
+            ui.add_space(10.0);
+            self.music_view(ui, ctx);
+            return;
+        }
+        ui.add_space(6.0);
         if library.systems.is_empty() {
             ui::empty_state(
                 ui,
@@ -1362,11 +1397,13 @@ impl Manager {
             .width_range(300.0..=470.0)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(egui::Stroke::new(1.0_f32, theme::LINE))
+                    .fill(theme::BG)
+                    .stroke(egui::Stroke::new(1.0_f32, theme::GLASS_EDGE))
                     .inner_margin(egui::Margin::symmetric(18, 18)),
             )
             .show(ctx, |ui| {
+                let full = ui.max_rect().expand2(egui::vec2(18.0, 18.0));
+                ui::paint_canvas(ui, full);
                 egui::ScrollArea::vertical()
                     .id_salt(&game.key)
                     .show(ui, |ui| {
@@ -2740,37 +2777,60 @@ impl Manager {
     }
 
     fn music_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        ui::page_header(
-            ui,
-            ui::MUSIC,
-            "MUSIC",
-            "Music",
-            "Find scenes with original music for the games on the stick. Existing music.ogg or music.wav files are never replaced.",
-        );
-        if self.library.is_none() {
-            ui::empty_state(
-                ui,
-                ui::MUSIC,
-                "Open a USB library first.",
-                "Choose the LPSX stick folder to find music for its games.",
+        let mut search = false;
+        ui.horizontal(|ui| {
+            ui::icon(ui, ui::MUSIC, 15.0, theme::ACCENT);
+            ui.label(
+                RichText::new("Music in this library")
+                    .family(theme::semibold())
+                    .size(24.0)
+                    .color(theme::TEXT),
             );
-            return;
-        }
-        if ui::button(
-            ui,
-            Some(ui::MUSIC),
-            "Search music",
-            self.pending.is_none(),
-            false,
-        )
-        .clicked()
-        {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if self.music_rows.is_some() {
+                    "Search again"
+                } else {
+                    "Search music"
+                };
+                if ui::small_button(ui, Some(ui::ROTATE_RIGHT), label, self.pending.is_none())
+                    .clicked()
+                {
+                    search = true;
+                }
+            });
+        });
+        ui.label(
+            RichText::new(
+                "Find original scenes, disc audio and sequences for the games in your library. Your own music files are never replaced.",
+            )
+            .size(14.0)
+            .color(theme::TEXT_2),
+        );
+        if search {
             self.run_music(ctx);
         }
         let Some(rows) = self.music_rows.clone() else {
+            ui.add_space(12.0);
+            if self.pending.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new("Reading the scenes index…")
+                            .size(14.0)
+                            .color(theme::TEXT_2),
+                    );
+                });
+            } else {
+                ui::empty_state(
+                    ui,
+                    ui::MUSIC,
+                    "Look for music in this library.",
+                    "Search for original scenes and audio inside your own disc images.",
+                );
+            }
             return;
         };
-        ui.add_space(10.0);
+        ui.add_space(4.0);
         if rows.is_empty() {
             ui::empty_state(
                 ui,
@@ -3108,7 +3168,7 @@ fn library_summary(ui: &mut egui::Ui, library: &Library) -> bool {
         ui.label(
             RichText::new(root_name)
                 .family(theme::semibold())
-                .size(34.0)
+                .size(40.0)
                 .color(theme::TEXT),
         );
         ui.horizontal_wrapped(|ui| {
@@ -3271,19 +3331,24 @@ impl eframe::App for Manager {
             self.editor(ctx, game);
         }
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(32, 24)),
-            )
-            .show(ctx, |ui| match self.view {
-                View::Library => self.library_view(ui, ctx),
-                View::Check => self.check_view(ui, ctx),
-                View::Bulk => self.bulk_view(ui, ctx),
-                View::Backup => self.backup_view(ui, ctx),
-                View::Migrate => self.migrate_view(ui, ctx),
-                View::Music => self.music_view(ui, ctx),
-                View::Updates => self.updates(ui, ctx),
+            .frame(egui::Frame::new().fill(theme::BG))
+            .show(ctx, |ui| {
+                let full = ui.max_rect();
+                ui::paint_canvas(ui, full);
+                let content = full.shrink2(egui::vec2(32.0, 24.0));
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(content)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| match self.view {
+                        View::Library => self.library_view(ui, ctx),
+                        View::Check => self.check_view(ui, ctx),
+                        View::Bulk => self.bulk_view(ui, ctx),
+                        View::Backup => self.backup_view(ui, ctx),
+                        View::Migrate => self.migrate_view(ui, ctx),
+                        View::Updates => self.updates(ui, ctx),
+                    },
+                );
             });
     }
 }

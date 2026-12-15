@@ -117,8 +117,8 @@ pub fn action_label(
     job
 }
 
-/// A web-style rounded action. Secondary buttons inherit the theme's hover states;
-/// the primary variant is white with black text.
+/// A rounded action. Secondary buttons inherit the theme's hover states; the
+/// primary variant is white with black text.
 pub fn button(
     ui: &mut Ui,
     code: Option<&str>,
@@ -200,16 +200,22 @@ pub fn page_header(ui: &mut Ui, code: &str, eyebrow: &str, title: &str, descript
 
 pub fn card_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(theme::SURFACE)
-        .stroke(Stroke::new(1.0_f32, theme::LINE))
+        .fill(theme::GLASS_CARD)
+        .stroke(Stroke::new(1.0_f32, theme::GLASS_EDGE))
         .corner_radius(CornerRadius::same(22))
         .inner_margin(Margin::same(24))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 12],
+            blur: 28,
+            spread: 0,
+            color: Color32::from_black_alpha(100),
+        })
 }
 
 pub fn inset_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(theme::SURFACE_2)
-        .stroke(Stroke::new(1.0_f32, theme::LINE))
+        .fill(theme::GLASS)
+        .stroke(Stroke::new(1.0_f32, theme::GLASS_EDGE))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::same(14))
 }
@@ -219,19 +225,27 @@ pub fn nav_item(ui: &mut Ui, code: &str, label: &str, selected: bool) -> Respons
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let fill = if selected {
-            theme::SURFACE_3
+            theme::GLASS_SELECTED
         } else if response.hovered() {
-            theme::SURFACE_2
+            theme::GLASS
         } else {
             Color32::TRANSPARENT
         };
         let rounding = CornerRadius::same(10);
         ui.painter().rect_filled(rect, rounding, fill);
         if selected {
+            ui.painter().rect_filled(
+                Rect::from_min_size(
+                    egui::pos2(rect.left() + 6.0, rect.center().y - 7.0),
+                    egui::vec2(3.0, 14.0),
+                ),
+                CornerRadius::same(2),
+                theme::ACCENT,
+            );
             ui.painter().rect_stroke(
                 rect,
                 rounding,
-                Stroke::new(1.0_f32, theme::LINE_STRONG),
+                Stroke::new(1.0_f32, theme::GLASS_EDGE),
                 StrokeKind::Inside,
             );
         }
@@ -242,6 +256,8 @@ pub fn nav_item(ui: &mut Ui, code: &str, label: &str, selected: bool) -> Respons
             FontId::new(14.0, solid()),
             if selected {
                 theme::ACCENT
+            } else if response.hovered() {
+                theme::TEXT_2
             } else {
                 theme::TEXT_3
             },
@@ -251,7 +267,11 @@ pub fn nav_item(ui: &mut Ui, code: &str, label: &str, selected: bool) -> Respons
             egui::Align2::LEFT_CENTER,
             label,
             FontId::new(15.0, theme::medium()),
-            if selected { theme::TEXT } else { theme::TEXT_2 },
+            if selected || response.hovered() {
+                theme::TEXT
+            } else {
+                theme::TEXT_2
+            },
         );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -303,11 +323,7 @@ fn pill_size(
     height: f32,
     padding_left: f32,
 ) -> (Arc<egui::Galley>, Option<Arc<egui::Galley>>, f32, f32) {
-    let label_color = if selected {
-        Color32::BLACK
-    } else {
-        theme::TEXT_2
-    };
+    let label_color = if selected { theme::TEXT } else { theme::TEXT_2 };
     let label = ui.painter().layout_no_wrap(
         label.to_owned(),
         FontId::new(label_size, theme::medium()),
@@ -318,7 +334,7 @@ fn pill_size(
             count.to_string(),
             FontId::new(12.0, theme::medium()),
             if selected {
-                Color32::BLACK
+                theme::TEXT_2
             } else {
                 theme::TEXT_3
             },
@@ -347,18 +363,18 @@ pub fn tab(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response {
     if ui.is_rect_visible(rect) {
         let rounding = CornerRadius::same(20);
         let fill = if selected {
-            Color32::WHITE
+            theme::GLASS_SELECTED
         } else if response.hovered() {
-            theme::SURFACE_2
+            theme::GLASS_HOVER
         } else {
             Color32::TRANSPARENT
         };
         let border = if selected {
-            Color32::WHITE
+            theme::GLASS_EDGE_STRONG
         } else if response.hovered() {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 76)
+            theme::GLASS_EDGE
         } else {
-            theme::LINE_STRONG
+            Color32::TRANSPARENT
         };
         ui.painter().rect_filled(rect, rounding, fill);
         ui.painter().rect_stroke(
@@ -374,11 +390,7 @@ pub fn tab(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response {
         ui.painter().galley(
             label_pos,
             label_galley,
-            if selected {
-                Color32::BLACK
-            } else {
-                theme::TEXT_2
-            },
+            if selected { theme::TEXT } else { theme::TEXT_2 },
         );
         if let Some(count_galley) = count_galley {
             let pill_width = count_galley.size().x + 16.0;
@@ -391,9 +403,9 @@ pub fn tab(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response {
                 pill_rect,
                 CornerRadius::same(11),
                 if selected {
-                    Color32::from_black_alpha(26)
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 28)
                 } else {
-                    theme::SURFACE_3
+                    Color32::TRANSPARENT
                 },
             );
             let count_pos = egui::pos2(
@@ -404,11 +416,88 @@ pub fn tab(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response {
                 count_pos,
                 count_galley,
                 if selected {
-                    Color32::BLACK
+                    theme::TEXT_2
                 } else {
                     theme::TEXT_3
                 },
             );
+        }
+        if selected {
+            let bar = Rect::from_center_size(
+                egui::pos2(rect.center().x, rect.bottom() - 5.0),
+                egui::vec2(18.0, 2.0),
+            );
+            ui.painter()
+                .rect_filled(bar, CornerRadius::same(1), theme::ACCENT);
+        }
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A quiet library-level mode tab (Games / Music) with the same glass and
+/// underline language as the platform shelf.
+pub fn section_tab(ui: &mut Ui, code: &str, label: &str, selected: bool) -> Response {
+    let label_galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::new(14.0, theme::medium()),
+        if selected { theme::TEXT } else { theme::TEXT_2 },
+    );
+    let width = 16.0 + 14.0 + 8.0 + label_galley.size().x + 16.0;
+    let height = 34.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let rounding = CornerRadius::same(17);
+        let fill = if selected {
+            theme::GLASS_SELECTED
+        } else if response.hovered() {
+            theme::GLASS_HOVER
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, rounding, fill);
+        if selected || response.hovered() {
+            ui.painter().rect_stroke(
+                rect,
+                rounding,
+                Stroke::new(
+                    1.0_f32,
+                    if selected {
+                        theme::GLASS_EDGE_STRONG
+                    } else {
+                        theme::GLASS_EDGE
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+        }
+        ui.painter().text(
+            egui::pos2(rect.left() + 16.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            code,
+            FontId::new(13.0, solid()),
+            if selected {
+                theme::ACCENT
+            } else if response.hovered() {
+                theme::TEXT_2
+            } else {
+                theme::TEXT_3
+            },
+        );
+        ui.painter().galley(
+            egui::pos2(
+                rect.left() + 38.0,
+                rect.center().y - label_galley.size().y / 2.0,
+            ),
+            label_galley,
+            if selected { theme::TEXT } else { theme::TEXT_2 },
+        );
+        if selected {
+            let bar = Rect::from_center_size(
+                egui::pos2(rect.center().x, rect.bottom() - 4.0),
+                egui::vec2(18.0, 2.0),
+            );
+            ui.painter()
+                .rect_filled(bar, CornerRadius::same(1), theme::ACCENT);
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -422,14 +511,16 @@ pub fn chip(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response 
     if ui.is_rect_visible(rect) {
         let rounding = CornerRadius::same(16);
         let fill = if selected {
-            theme::SURFACE_3
+            theme::GLASS_SELECTED
+        } else if response.hovered() {
+            theme::GLASS
         } else {
             Color32::TRANSPARENT
         };
         let border = if selected || response.hovered() {
-            theme::LINE_STRONG
+            theme::GLASS_EDGE_STRONG
         } else {
-            theme::LINE
+            theme::GLASS_EDGE
         };
         let ink = if selected || response.hovered() {
             theme::TEXT
@@ -459,9 +550,9 @@ pub fn chip(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response 
                 pill_rect,
                 CornerRadius::same(10),
                 if selected {
-                    theme::SURFACE_2
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 28)
                 } else {
-                    theme::SURFACE_3
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 14)
                 },
             );
             let count_pos = egui::pos2(
@@ -485,8 +576,8 @@ pub fn chip(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response 
 pub fn search_input(ui: &mut Ui, value: &mut String, width: f32) -> Response {
     let mut inner = None;
     let output = egui::Frame::new()
-        .fill(theme::SURFACE_2)
-        .stroke(Stroke::new(1.0_f32, theme::LINE_STRONG))
+        .fill(theme::GLASS)
+        .stroke(Stroke::new(1.0_f32, theme::GLASS_EDGE))
         .corner_radius(CornerRadius::same(20))
         .inner_margin(Margin::symmetric(14, 0))
         .show(ui, |ui| {
@@ -555,6 +646,30 @@ pub fn progress(ui: &mut Ui, fraction: f32, color: Color32) -> Response {
     response
 }
 
+fn gradient_mesh(rect: Rect, tl: Color32, tr: Color32, bl: Color32, br: Color32) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), tl);
+    mesh.colored_vertex(rect.right_top(), tr);
+    mesh.colored_vertex(rect.left_bottom(), bl);
+    mesh.colored_vertex(rect.right_bottom(), br);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    mesh
+}
+
+/// The native manager's quiet night-glass canvas: a navy gradient that gives
+/// glass surfaces and cover art something with depth to sit on, without a
+/// photographic backdrop competing with the library.
+pub fn paint_canvas(ui: &Ui, rect: Rect) {
+    ui.painter().add(egui::Shape::mesh(gradient_mesh(
+        rect,
+        Color32::from_rgb(8, 15, 28),
+        Color32::from_rgb(9, 21, 41),
+        theme::BG,
+        Color32::from_rgb(5, 10, 19),
+    )));
+}
+
 pub fn game_card(ui: &mut Ui, card: GameCard<'_>) -> Response {
     let width = card.width;
     let height = game_card_height(width);
@@ -566,14 +681,20 @@ pub fn game_card(ui: &mut Ui, card: GameCard<'_>) -> Response {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
                 let border = if card.selected {
-                    Stroke::new(2.0_f32, Color32::WHITE)
+                    Stroke::new(2.0_f32, theme::FOCUS)
                 } else {
-                    Stroke::new(1.0_f32, theme::LINE)
+                    Stroke::new(1.0_f32, theme::GLASS_EDGE)
                 };
                 let frame = egui::Frame::new()
-                    .fill(theme::SURFACE_2)
+                    .fill(theme::GLASS_CARD)
                     .stroke(border)
-                    .corner_radius(CornerRadius::same(14));
+                    .corner_radius(CornerRadius::same(16))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 8],
+                        blur: if card.selected { 24 } else { 16 },
+                        spread: 0,
+                        color: Color32::from_black_alpha(if card.selected { 120 } else { 80 }),
+                    });
                 let cover = if let Some(texture) = card.texture {
                     frame
                         .show(ui, |ui| {
@@ -582,7 +703,7 @@ pub fn game_card(ui: &mut Ui, card: GameCard<'_>) -> Response {
                                 egui::Image::new(texture)
                                     .fit_to_exact_size(egui::vec2(width, width))
                                     .sense(Sense::click())
-                                    .corner_radius(CornerRadius::same(13)),
+                                    .corner_radius(CornerRadius::same(15)),
                             )
                         })
                         .inner

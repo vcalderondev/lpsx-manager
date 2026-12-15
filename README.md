@@ -8,13 +8,16 @@ application lives here. The browser administrator and the public API live in
 
 The interface uses egui with eframe, and Rust handles disk operations and
 communication with the public LPSX services. Cargo builds the app independently
-of the web repository. Its visual language follows the website: black surfaces,
-white type, Outfit, Font Awesome icons, the LPSX mark in the sidebar, rounded
-pill controls and cover cards. The interface is assembled from shared
-[`src/ui.rs`](src/ui.rs) components so every screen uses the same buttons,
-pills, tabs, chips, cards and headers. The sidebar has a scrollable body and a
-footer pinned to the bottom with lpsx.dev, a PayPal Donate button and
-vcalderon.dev.
+of the web repository. Its visual language is a native desktop interpretation of
+the LPSX guidelines, not a copy of the website: a deep navy canvas, white type,
+glass surfaces, quiet platform tabs with an accent underline, one accent,
+Outfit, Font Awesome icons and the LPSX mark in the sidebar. Cover cards float
+with soft shadows; the selected game uses the same art in the editor.
+The interface is assembled from shared [`src/ui.rs`](src/ui.rs) components so
+every screen uses the same buttons, pills, tabs, chips, cards and headers. The
+sidebar has a scrollable body and a footer pinned to the bottom with lpsx.dev, a
+PayPal Donate button and vcalderon.dev. See
+[`docs/native-design.md`](docs/native-design.md) for the direction.
 
 ```sh
 cargo run --locked
@@ -58,7 +61,7 @@ and the visible-game cache are shared by the library and its editor.
   Playlist labels and box art feed the migrated ROMs; foreign cores and AutoBleem
   apps are listed as skipped rather than copied. Portable RetroArch settings,
   per-core options and remaps are merged into LPSX's configuration.
-- **Music** reads the lpsx-scenes index, matches scenes by serial or title, and
+- **Library → Music** is the music mode inside the library. It reads the lpsx-scenes index, matches scenes by serial or title, and
   installs their files under `scene/` (or `<stem>-scene/`) with the MIDI rendered
   into `music.wav`. CD audio tracks of `.cue`/`.bin` disc images are written as
   22.05 kHz stereo `music.wav`. CD-XA audio inside the disc's data track is found
@@ -68,7 +71,9 @@ and the visible-game cache are shared by the library and its editor.
   Existing `music.ogg` and `music.wav` files are never replaced by those
   sources. **Use my file…** imports an Ogg, WAV, MP3, M4A/AAC, FLAC, AIFF or Opus of
   the user's own for any game and removes the other music format. Music results
-  can be filtered by status and are virtualized as well.
+  can be filtered by status and are virtualized as well. See
+  [`docs/cartridge-music.md`](docs/cartridge-music.md) for the options to add
+  NES, SNES, Mega Drive, GBA and N64 music.
 - **Reload** reads the selected library again. Use **Close** before removing it.
 - **Update LPSX** is one update and install panel: it checks the latest release,
   verifies its manifest, and installs or updates the stick. The release, a
@@ -86,7 +91,7 @@ There are no public native builds yet. The previous desktop manager is retired.
 ## Source layout
 
 - `src/app.rs` contains the native screens and background work.
-- `src/theme.rs` holds the colours, fonts and control styling shared with the web look.
+- `src/theme.rs` holds the native night-glass palette, glass tokens, fonts and control styling.
 - `src/ui.rs` holds the reusable buttons, icons, tabs, chips, cards and headers.
 - `src/thumbs.rs` decodes visible cover thumbnails asynchronously and keeps a bounded cache.
 - `src/library.rs` reads the USB layouts and verifies file writes.
