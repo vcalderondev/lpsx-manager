@@ -41,6 +41,7 @@ pub const HEART: &str = "\u{f004}";
 
 pub struct GameCard<'a> {
     pub width: f32,
+    pub aspect: f32,
     pub title: &'a str,
     pub meta: &'a str,
     pub texture: Option<&'a TextureHandle>,
@@ -53,8 +54,8 @@ pub struct GameCard<'a> {
     pub media_icon: &'a str,
 }
 
-pub fn game_card_height(width: f32) -> f32 {
-    width + 48.0
+pub fn game_card_height(width: f32, aspect: f32) -> f32 {
+    width / aspect.clamp(0.55, 1.5) + 48.0
 }
 
 pub fn solid() -> FontFamily {
@@ -648,7 +649,9 @@ pub fn progress(ui: &mut Ui, fraction: f32, color: Color32) -> Response {
 
 pub fn game_card(ui: &mut Ui, card: GameCard<'_>) -> Response {
     let width = card.width;
-    let height = game_card_height(width);
+    let aspect = card.aspect.clamp(0.55, 1.5);
+    let cover_height = width / aspect;
+    let height = game_card_height(width, aspect);
     let inner = ui
         .allocate_ui_with_layout(
             egui::vec2(width, height),
@@ -677,7 +680,7 @@ pub fn game_card(ui: &mut Ui, card: GameCard<'_>) -> Response {
                             ui.add_enabled(
                                 card.enabled,
                                 egui::Image::new(texture)
-                                    .fit_to_exact_size(egui::vec2(width, width))
+                                    .fit_to_exact_size(egui::vec2(width, cover_height))
                                     .sense(Sense::click())
                                     .corner_radius(CornerRadius::same(15)),
                             )
@@ -699,7 +702,7 @@ pub fn game_card(ui: &mut Ui, card: GameCard<'_>) -> Response {
                                         .size(13.0)
                                         .color(theme::TEXT_3),
                                 )
-                                .min_size(egui::vec2(width, width))
+                                .min_size(egui::vec2(width, cover_height))
                                 .frame(false),
                             )
                         })

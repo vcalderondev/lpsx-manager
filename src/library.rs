@@ -51,6 +51,7 @@ pub struct System {
     pub layout: Layout,
     pub extensions: Vec<String>,
     pub media_art: String,
+    pub cover_aspect: f32,
     pub origin: Origin,
     pub games: Vec<Game>,
 }
@@ -86,6 +87,7 @@ struct Declaration {
     dir: PathBuf,
     extensions: Vec<String>,
     media_art: String,
+    cover_aspect: f32,
     origin: Origin,
     ports: Vec<PathBuf>,
 }
@@ -145,6 +147,7 @@ impl Library {
             dir: "games".into(),
             extensions: extensions("cue,pbp,chd,m3u"),
             media_art: "disc".into(),
+            cover_aspect: box_aspect("psx", None),
             origin: Origin::Eris,
             ports: Vec::new(),
         };
@@ -168,6 +171,7 @@ impl Library {
                 }
             }
             if !recognized.is_empty() {
+                let cover_aspect = box_aspect(name, None);
                 declarations.push(Declaration {
                     id: format!("roms-{name}"),
                     name: format!("{name} (ROMs)"),
@@ -176,6 +180,7 @@ impl Library {
                     dir: path,
                     extensions: recognized.into_iter().collect(),
                     media_art: "cart".into(),
+                    cover_aspect,
                     origin: Origin::Lpsx,
                     ports: Vec::new(),
                 });
@@ -205,6 +210,7 @@ impl Library {
                 layout: declaration.layout,
                 extensions: declaration.extensions,
                 media_art: declaration.media_art,
+                cover_aspect: declaration.cover_aspect,
                 origin: declaration.origin,
                 games,
             });
@@ -635,6 +641,7 @@ fn declaration(text: &str, fallback: &str) -> Option<Declaration> {
                 "cart".into()
             }
         });
+    let cover_aspect = box_aspect(id, get("media", "cover"));
     Some(Declaration {
         id: id.into(),
         name: get("system", "name").unwrap_or(id).into(),
@@ -645,6 +652,7 @@ fn declaration(text: &str, fallback: &str) -> Option<Declaration> {
         dir,
         extensions: extensions(get("library", "extensions").unwrap_or(fallback_extensions)),
         media_art,
+        cover_aspect,
         origin: Origin::Lpsx,
         ports,
     })
@@ -665,6 +673,52 @@ fn extensions(list: &str) -> Vec<String> {
         .map(|ext| ext.trim().to_ascii_lowercase())
         .filter(|ext| !ext.is_empty())
         .collect()
+}
+
+/// The retail box proportions of a system, matching LPSX's shelf layout. A
+/// `[media] cover` declaration wins; otherwise the system id picks the box from
+/// the same table the console uses.
+fn box_aspect(id: &str, declared: Option<&str>) -> f32 {
+    let declared = declared.and_then(|text| {
+        let text = text.trim();
+        if let Some((width, height)) = text.split_once(':') {
+            let width: f32 = width.trim().parse().ok()?;
+            let height: f32 = height.trim().parse().ok()?;
+            (width > 0.0 && height > 0.0).then_some(width / height)
+        } else {
+            let value: f32 = text.parse().ok()?;
+            (value > 0.0).then_some(value)
+        }
+    });
+    let fallback = match id.to_ascii_lowercase().as_str() {
+        "psx" | "psxstock" | "ps1" => 1.0,
+        "ps2" => 0.71,
+        "ps3" => 0.87,
+        "psp" => 0.59,
+        "psvita" => 0.78,
+        "nes" | "famicom" => 0.71,
+        "fds" => 0.86,
+        "snes" => 1.40,
+        "sfc" | "superfamicom" => 0.56,
+        "n64" => 1.40,
+        "gamecube" | "gc" | "wii" => 0.71,
+        "virtualboy" | "gb" | "gbc" | "gba" | "gameandwatch" | "dreamcast" | "pcengine" | "pce"
+        | "tg16" | "pcenginecd" | "pcecd" | "supergrafx" | "neogeocd" => 1.0,
+        "nds" | "3ds" => 1.10,
+        "sg1000" | "mastersystem" | "sms" | "megadrive" | "genesis" | "md" | "sega32x" | "32x"
+        | "megacd" | "gamegear" | "gg" | "wonderswan" | "wonderswancolor" | "cdi" | "msx"
+        | "msx2" | "c64" => 0.71,
+        "segacd" | "saturn" | "3do" => 0.60,
+        "neogeo" => 0.74,
+        "ngp" | "ngpc" => 0.86,
+        "atari2600" | "atari5200" | "atari7800" | "jaguar" | "colecovision" | "intellivision"
+        | "vectrex" => 0.72,
+        "lynx" | "amiga" | "atarist" | "dos" | "pc" | "scummvm" | "x68000" | "pc98" => 0.80,
+        "arcade" | "mame" | "fbneo" | "cps1" | "cps2" | "cps3" => 0.75,
+        "zxspectrum" | "amstradcpc" => 0.64,
+        _ => 1.0,
+    };
+    declared.unwrap_or(fallback).clamp(0.55, 1.5)
 }
 
 fn extension(path: &Path) -> String {
@@ -705,6 +759,7 @@ fn defaults() -> Vec<Declaration> {
         } else {
             "cart".into()
         },
+        cover_aspect: box_aspect(id, None),
         origin: Origin::Default,
         ports: vec![PathBuf::from("games").join(format!("{id}-native"))],
     })
@@ -1259,5 +1314,18 @@ mod tests {
             fs::read(external.path().join("settings.ini")).unwrap(),
             b"unchanged"
         );
+    }
+
+    #[test]
+    fn cover_aspect_matches_the_console_box_shapes() {
+        assert!((box_aspect("nes", None) - 0.71).abs() < 0.001);
+        assert!((box_aspect("snes", None) - 1.40).abs() < 0.001);
+        assert!((box_aspect("n64", None) - 1.40).abs() < 0.001);
+        assert!((box_aspect("megadrive", None) - 0.71).abs() < 0.001);
+        assert!((box_aspect("psx", None) - 1.0).abs() < 0.001);
+        assert!((box_aspect("homebrew", None) - 1.0).abs() < 0.001);
+        assert!((box_aspect("thing", Some("4:3")) - 4.0 / 3.0).abs() < 0.001);
+        assert!((box_aspect("thing", Some("2")) - 1.5).abs() < 0.001);
+        assert!((box_aspect("thing", Some("0.1")) - 0.55).abs() < 0.001);
     }
 }
