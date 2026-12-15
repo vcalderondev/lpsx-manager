@@ -7,6 +7,7 @@ mod eris;
 mod health;
 mod images;
 mod library;
+mod migrate;
 mod ops;
 mod services;
 mod update;

@@ -1,0 +1,932 @@
+//! Migration from Project Eris, AutoBleem, BleemSync and RetroBoot. The plan only
+//! reads; applying it copies games and generated metadata and never deletes or
+//! overwrites an existing destination.
+
+use crate::library::{Library, decode};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Frontend {
+    Eris,
+    BleemSync,
+    BleemSync0,
+    AutoBleem,
+    RetroBoot,
+}
+
+impl Frontend {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Eris => "Project Eris",
+            Self::BleemSync => "BleemSync 1.x",
+            Self::BleemSync0 => "BleemSync 0.x",
+            Self::AutoBleem => "AutoBleem",
+            Self::RetroBoot => "RetroArch (RetroBoot)",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Eris => "eris",
+            Self::BleemSync => "bleemsync",
+            Self::BleemSync0 => "bleemsync0",
+            Self::AutoBleem => "autobleem",
+            Self::RetroBoot => "retroboot",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Detection {
+    pub frontend: Frontend,
+    pub version: Option<String>,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Copy,
+    Convert,
+    Skip,
+}
+
+impl Action {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Copy => "copy",
+            Self::Convert => "convert",
+            Self::Skip => "skip",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Game,
+    Art,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Game => "game",
+            Self::Art => "art",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Op {
+    Copy { from: PathBuf, to: PathBuf },
+    Write { to: PathBuf, bytes: Vec<u8> },
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub id: String,
+    pub kind: Kind,
+    pub action: Action,
+    pub frontend: Frontend,
+    pub label: String,
+    pub system: Option<String>,
+    pub sources: Vec<PathBuf>,
+    pub dest: Option<PathBuf>,
+    pub bytes: u64,
+    pub ops: Vec<Op>,
+    pub reason: Option<String>,
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub has_lpsx: bool,
+    pub frontends: Vec<Detection>,
+    pub items: Vec<Item>,
+}
+
+impl Plan {
+    pub fn summarize(&self) -> String {
+        let mut copy = 0;
+        let mut convert = 0;
+        let mut skip = 0;
+        for item in &self.items {
+            match item.action {
+                Action::Copy => copy += 1,
+                Action::Convert => convert += 1,
+                Action::Skip => skip += 1,
+            }
+        }
+        format!(
+            "{} frontends, {copy} copy, {convert} convert, {skip} skipped",
+            self.frontends.len()
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Applied {
+    pub written: usize,
+    pub existed: usize,
+}
+
+fn exists(library: &Library, relative: &str) -> bool {
+    fs::symlink_metadata(library.root.join(relative)).is_ok()
+}
+
+fn list_dirs(library: &Library, relative: &str) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(library.root.join(relative)) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    names
+}
+
+fn list_files(library: &Library, relative: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(library.root.join(relative)) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_file())
+            && !entry.file_name().to_string_lossy().starts_with('.')
+        {
+            files.push(relative.join(entry.file_name()));
+        }
+    }
+    files.sort();
+    files
+}
+
+fn walk(library: &Library, relative: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(library.root.join(relative)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = relative.join(entry.file_name());
+        if kind.is_dir() {
+            walk(library, &path, depth - 1, out);
+        } else if kind.is_file() {
+            out.push(path);
+        }
+    }
+}
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn ini_value(text: &str, wanted: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with([';', '#', '[']) {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case(wanted)
+        {
+            return Some(value.trim().to_owned());
+        }
+    }
+    None
+}
+
+fn version_value(text: &str) -> Option<String> {
+    for line in text.lines() {
+        if let Some((key, value)) = line.split_once(':')
+            && key.trim().eq_ignore_ascii_case("Version")
+        {
+            return Some(value.trim().to_owned());
+        }
+    }
+    None
+}
+
+fn read_text(library: &Library, relative: &Path) -> Option<String> {
+    library.read_file(relative).ok().map(|bytes| decode(&bytes))
+}
+
+fn safe_name(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.chars() {
+        if matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control() {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+    }
+    let trimmed = out.trim_end_matches(['.', ' ']).trim();
+    if trimmed.is_empty() {
+        "game".into()
+    } else {
+        trimmed.chars().take(120).collect()
+    }
+}
+
+fn title_from_stem(name: &str) -> String {
+    let base = name.split(['(', '[']).next().unwrap_or(name).trim();
+    if base.is_empty() {
+        name.to_owned()
+    } else {
+        base.to_owned()
+    }
+}
+
+fn normalized(name: &str) -> String {
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn system_from_folder(name: &str) -> Option<&'static str> {
+    let name = normalized(name);
+    Some(match name.as_str() {
+        "psx" | "ps1" | "psone" | "playstation" | "sonyplaystation" => "psx",
+        "nes" | "fc" | "famicom" | "fds" | "nintendo" => "nes",
+        "snes" | "sfc" | "superfamicom" | "supernintendo" | "supernes" => "snes",
+        "n64" | "nintendo64" => "n64",
+        "md" | "megadrive" | "genesis" | "segagenesis" | "segamegadrive" => "megadrive",
+        "gb" | "gameboy" | "gbc" | "gameboycolor" | "gameboycolour" => "gb",
+        "gba" | "gameboyadvance" => "gba",
+        "psp" | "playstationportable" => "psp",
+        "arcade" | "mame" | "fba" | "fbneo" | "finalburn" | "fbalpha" | "neogeo" | "cps1"
+        | "cps2" | "cps3" | "mame2003" | "mame2003plus" => "arcade",
+        _ => return None,
+    })
+}
+
+fn system_from_ext(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        "nes" | "fds" | "unf" => "nes",
+        "sfc" | "smc" => "snes",
+        "z64" | "n64" | "v64" => "n64",
+        "md" | "gen" | "smd" => "megadrive",
+        "gb" | "gbc" => "gb",
+        "gba" => "gba",
+        "cso" => "psp",
+        _ => return None,
+    })
+}
+
+fn supported_system(system: &str) -> bool {
+    matches!(
+        system,
+        "psx" | "nes" | "snes" | "n64" | "megadrive" | "gb" | "gba" | "psp" | "arcade"
+    )
+}
+
+fn marker(library: &Library, path: &str) -> bool {
+    fs::symlink_metadata(library.root.join(path)).is_ok()
+}
+
+pub fn detect(library: &Library) -> Vec<Detection> {
+    let mut out: Vec<Detection> = Vec::new();
+    let layouts: [(&str, &[&str]); 5] = [
+        (
+            "eris",
+            &[
+                "project_eris/etc/project_eris",
+                "project_eris/pe_payload_version",
+                "project_eris/opt/retroarch",
+            ],
+        ),
+        ("bleemsync", &["bleemsync/etc/bleemsync", "bleemsync/opt"]),
+        ("bleemsync0", &["lolhack/lolhack.sh", "lolhack/boot.sh"]),
+        (
+            "autobleem",
+            &[
+                "Autobleem/bin/autobleem",
+                "Autobleem/start.sh",
+                "Games/!SaveStates",
+            ],
+        ),
+        (
+            "retroboot",
+            &[
+                "retroarch/retroboot",
+                "retroarch/retroarch.cfg",
+                "retroarch/config/retroarch.cfg",
+            ],
+        ),
+    ];
+    for (id, markers) in layouts {
+        let evidence = markers
+            .iter()
+            .filter(|path| marker(library, path))
+            .map(|path| (*path).to_owned())
+            .collect::<Vec<_>>();
+        if evidence.is_empty() {
+            continue;
+        }
+        let frontend = match id {
+            "eris" => Frontend::Eris,
+            "bleemsync" => Frontend::BleemSync,
+            "bleemsync0" => Frontend::BleemSync0,
+            "autobleem" => Frontend::AutoBleem,
+            _ => Frontend::RetroBoot,
+        };
+        if frontend == Frontend::RetroBoot
+            && out
+                .iter()
+                .any(|detection| detection.frontend == Frontend::AutoBleem)
+        {
+            continue;
+        }
+        let version = if frontend == Frontend::Eris {
+            read_text(library, Path::new("project_eris/pe_payload_version"))
+                .and_then(|text| version_value(&text))
+        } else {
+            None
+        };
+        out.push(Detection {
+            frontend,
+            version,
+            evidence,
+        });
+    }
+    out
+}
+
+fn game_dirs(frontend: Frontend) -> Vec<(&'static str, bool)> {
+    match frontend {
+        Frontend::Eris | Frontend::BleemSync => vec![("games", true)],
+        Frontend::BleemSync0 => vec![("Games", true)],
+        Frontend::AutoBleem => vec![("Games", false)],
+        Frontend::RetroBoot => Vec::new(),
+    }
+}
+
+fn rom_dirs(frontend: Frontend) -> Vec<&'static str> {
+    match frontend {
+        Frontend::Eris | Frontend::BleemSync | Frontend::AutoBleem | Frontend::RetroBoot => {
+            vec!["roms"]
+        }
+        Frontend::BleemSync0 => Vec::new(),
+    }
+}
+
+fn lpsx_game_ini(title: &str, discs: &[String], text: &str) -> String {
+    let mut lines = vec![
+        "[Game]".to_owned(),
+        format!("Discs={}", discs.join(",")),
+        format!("Title={title}"),
+    ];
+    for key in ["Publisher", "Developer", "Year", "Players", "Genre"] {
+        if let Some(value) = ini_value(text, key).filter(|value| !value.is_empty()) {
+            lines.push(format!("{key}={value}"));
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+fn cue_or_m3u_companions(library: &Library, path: &Path) -> Vec<PathBuf> {
+    let Some(text) = read_text(library, path) else {
+        return Vec::new();
+    };
+    let names = if extension(path) == "cue" {
+        text.lines()
+            .filter_map(|line| {
+                let rest = line.trim_start().strip_prefix("FILE ")?;
+                let rest = rest.trim_start();
+                if let Some(quoted) = rest.strip_prefix('"') {
+                    quoted.find('"').map(|end| quoted[..end].to_owned())
+                } else {
+                    rest.split_whitespace().next().map(str::to_owned)
+                }
+            })
+            .collect::<Vec<_>>()
+    } else {
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let directory = path.parent().unwrap_or(Path::new(""));
+    let mut out = Vec::new();
+    for name in names {
+        let relative = directory.join(name.replace('\\', "/"));
+        if library.file_len(&relative).ok().flatten().is_some() {
+            out.push(relative.clone());
+            if extension(&relative) == "cue" {
+                for nested in cue_or_m3u_companions(library, &relative) {
+                    if !out.contains(&nested) {
+                        out.push(nested);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn plan_psc_games(library: &Library, frontend: Frontend, items: &mut Vec<Item>, next: &mut usize) {
+    for (directory, game_data) in game_dirs(frontend) {
+        for name in list_dirs(library, directory) {
+            if name.starts_with(['!', '.']) {
+                continue;
+            }
+            if directory == "games"
+                && [
+                    "psx",
+                    "nes",
+                    "snes",
+                    "n64",
+                    "megadrive",
+                    "gb",
+                    "gba",
+                    "psp",
+                    "arcade",
+                    "apps",
+                    "psx-native",
+                ]
+                .contains(&name.as_str())
+            {
+                continue;
+            }
+            let game_dir = PathBuf::from(directory).join(&name);
+            let data = if game_data && exists(library, &game_dir.join("GameData").to_string_lossy())
+            {
+                game_dir.join("GameData")
+            } else {
+                game_dir.clone()
+            };
+            let files = list_files(library, &data);
+            if files.is_empty() {
+                continue;
+            }
+            let names = files
+                .iter()
+                .map(|file| file_name(file).to_lowercase())
+                .collect::<Vec<_>>();
+            if names.iter().any(|name| name.starts_with("racore-")) {
+                items.push(Item {
+                    id: format!("{}", *next + 1),
+                    kind: Kind::Game,
+                    action: Action::Skip,
+                    frontend,
+                    label: name.clone(),
+                    system: Some("psx".into()),
+                    sources: vec![game_dir],
+                    dest: None,
+                    bytes: 0,
+                    ops: Vec::new(),
+                    reason: Some("racore".into()),
+                    detail: None,
+                });
+                *next += 1;
+                continue;
+            }
+            if names.contains(&"launch.sh".into()) {
+                items.push(Item {
+                    id: format!("{}", *next + 1),
+                    kind: Kind::Game,
+                    action: Action::Skip,
+                    frontend,
+                    label: name.clone(),
+                    system: Some("apps".into()),
+                    sources: vec![game_dir],
+                    dest: None,
+                    bytes: 0,
+                    ops: Vec::new(),
+                    reason: Some("launcher".into()),
+                    detail: None,
+                });
+                *next += 1;
+                continue;
+            }
+            let ini = files
+                .iter()
+                .find(|file| file_name(file).eq_ignore_ascii_case("game.ini"))
+                .cloned();
+            let ini_text = ini
+                .as_ref()
+                .and_then(|path| read_text(library, path))
+                .unwrap_or_default();
+            let mut discs = ini_value(&ini_text, "Discs")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|disc| !disc.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            if discs.is_empty() {
+                discs = files
+                    .iter()
+                    .filter(|file| matches!(extension(file).as_str(), "cue" | "pbp" | "chd"))
+                    .map(|file| stem(file))
+                    .collect::<Vec<_>>();
+            }
+            let title = ini_value(&ini_text, "Title")
+                .filter(|title| !title.is_empty())
+                .or_else(|| discs.first().cloned())
+                .unwrap_or_else(|| name.clone());
+            let disc1 = discs.first().cloned().unwrap_or_default();
+            let has_disc = !disc1.is_empty()
+                && files.iter().any(|file| {
+                    stem(file) == disc1
+                        && matches!(extension(file).as_str(), "cue" | "pbp" | "chd" | "m3u")
+                });
+            if !has_disc {
+                items.push(Item {
+                    id: format!("{}", *next + 1),
+                    kind: Kind::Game,
+                    action: Action::Skip,
+                    frontend,
+                    label: title,
+                    system: Some("psx".into()),
+                    sources: vec![game_dir],
+                    dest: None,
+                    bytes: 0,
+                    ops: Vec::new(),
+                    reason: Some("no-disc".into()),
+                    detail: None,
+                });
+                *next += 1;
+                continue;
+            }
+            let base = safe_name(&name);
+            let mut folder = base.clone();
+            let mut destination = PathBuf::from("games/psx").join(&folder);
+            let mut existing = false;
+            if exists(library, &destination.to_string_lossy()) {
+                let their = read_text(library, &destination.join("Game.ini"))
+                    .and_then(|text| ini_value(&text, "Discs"))
+                    .and_then(|discs| discs.split(',').next().map(str::to_owned));
+                if their.as_deref() == Some(disc1.as_str()) {
+                    existing = true;
+                } else {
+                    folder = format!("{base}-{}", frontend.id());
+                    destination = PathBuf::from("games/psx").join(&folder);
+                    existing = exists(library, &destination.to_string_lossy());
+                }
+            }
+            let content = files
+                .iter()
+                .filter(|file| {
+                    let name = file_name(file).to_lowercase();
+                    name != "game.ini"
+                        && !matches!(extension(file).as_str(), "lic" | "cfg")
+                        && (extension(file) != "txt" || name == "description.txt")
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut ops = content
+                .iter()
+                .map(|file| Op::Copy {
+                    from: file.clone(),
+                    to: destination.join(file_name(file)),
+                })
+                .collect::<Vec<_>>();
+            ops.push(Op::Write {
+                to: destination.join("Game.ini"),
+                bytes: lpsx_game_ini(&title, &discs, &ini_text).into_bytes(),
+            });
+            let bytes = content
+                .iter()
+                .filter_map(|file| library.file_len(file).ok().flatten())
+                .sum();
+            items.push(Item {
+                id: format!("{}", *next + 1),
+                kind: Kind::Game,
+                action: if existing {
+                    Action::Skip
+                } else {
+                    Action::Convert
+                },
+                frontend,
+                label: title,
+                system: Some("psx".into()),
+                sources: content.into_iter().chain(ini).collect(),
+                dest: Some(destination),
+                bytes,
+                ops: if existing { Vec::new() } else { ops },
+                reason: existing.then(|| "exists".to_owned()),
+                detail: None,
+            });
+            *next += 1;
+        }
+    }
+}
+
+fn plan_roms(library: &Library, frontend: Frontend, items: &mut Vec<Item>, next: &mut usize) {
+    for roms_dir in rom_dirs(frontend) {
+        for folder in list_dirs(library, roms_dir) {
+            let folder_system = system_from_folder(&folder);
+            let mut files = Vec::new();
+            walk(
+                library,
+                &PathBuf::from(roms_dir).join(&folder),
+                2,
+                &mut files,
+            );
+            for file in files {
+                let name = file_name(&file);
+                if name.starts_with('.') || is_metadata(&file) {
+                    continue;
+                }
+                let system = folder_system
+                    .map(str::to_owned)
+                    .or_else(|| system_from_ext(&extension(&file)).map(str::to_owned));
+                if extension(&file) == "bin"
+                    && (system.as_deref() == Some("psx") || system.is_none())
+                {
+                    continue;
+                }
+                let label = title_from_stem(&stem(&file));
+                let Some(system) = system else {
+                    items.push(Item {
+                        id: format!("{}", *next + 1),
+                        kind: Kind::Game,
+                        action: Action::Skip,
+                        frontend,
+                        label,
+                        system: None,
+                        sources: vec![file],
+                        dest: None,
+                        bytes: 0,
+                        ops: Vec::new(),
+                        reason: Some("unknown-system".into()),
+                        detail: None,
+                    });
+                    *next += 1;
+                    continue;
+                };
+                if !supported_system(&system) {
+                    items.push(Item {
+                        id: format!("{}", *next + 1),
+                        kind: Kind::Game,
+                        action: Action::Skip,
+                        frontend,
+                        label,
+                        system: Some(system),
+                        sources: vec![file],
+                        dest: None,
+                        bytes: 0,
+                        ops: Vec::new(),
+                        reason: Some("no-core".into()),
+                        detail: None,
+                    });
+                    *next += 1;
+                    continue;
+                }
+                if system == "psx" {
+                    let ext = extension(&file);
+                    if !matches!(ext.as_str(), "cue" | "pbp" | "chd" | "m3u") {
+                        continue;
+                    }
+                    let source_stem = stem(&file);
+                    let destination = PathBuf::from("games/psx").join(safe_name(&source_stem));
+                    let mut bundle = vec![file.clone()];
+                    for companion in cue_or_m3u_companions(library, &file) {
+                        if !bundle.contains(&companion) {
+                            bundle.push(companion);
+                        }
+                    }
+                    let directory = file.parent().unwrap_or(Path::new(""));
+                    for image in ["png", "jpg"] {
+                        let art = directory.join(format!("{source_stem}.{image}"));
+                        if library.file_len(&art).ok().flatten().is_some() && !bundle.contains(&art)
+                        {
+                            bundle.push(art);
+                        }
+                    }
+                    let existing = exists(library, &destination.to_string_lossy());
+                    let mut ops = bundle
+                        .iter()
+                        .map(|source| Op::Copy {
+                            from: source.clone(),
+                            to: destination.join(file_name(source)),
+                        })
+                        .collect::<Vec<_>>();
+                    ops.push(Op::Write {
+                        to: destination.join("Game.ini"),
+                        bytes: lpsx_game_ini(&label, &[source_stem.clone()], "").into_bytes(),
+                    });
+                    let bytes = bundle
+                        .iter()
+                        .filter_map(|file| library.file_len(file).ok().flatten())
+                        .sum();
+                    items.push(Item {
+                        id: format!("{}", *next + 1),
+                        kind: Kind::Game,
+                        action: if existing {
+                            Action::Skip
+                        } else {
+                            Action::Convert
+                        },
+                        frontend,
+                        label,
+                        system: Some("psx".into()),
+                        sources: bundle,
+                        dest: Some(destination),
+                        bytes,
+                        ops: if existing { Vec::new() } else { ops },
+                        reason: existing.then(|| "exists".to_owned()),
+                        detail: None,
+                    });
+                    *next += 1;
+                    continue;
+                }
+                let destination = PathBuf::from("games").join(&system).join(&name);
+                let existing = exists(library, &destination.to_string_lossy());
+                let mut ops = vec![Op::Copy {
+                    from: file.clone(),
+                    to: destination.clone(),
+                }];
+                let source_stem = stem(&file);
+                let directory = file.parent().unwrap_or(Path::new(""));
+                for image in ["png", "jpg"] {
+                    let art = directory.join(format!("{source_stem}.{image}"));
+                    if library.file_len(&art).ok().flatten().is_some() {
+                        let to = PathBuf::from("games")
+                            .join(&system)
+                            .join(format!("{source_stem}.png"));
+                        if !existing {
+                            ops.push(Op::Copy { from: art, to });
+                        }
+                        break;
+                    }
+                }
+                let bytes = library.file_len(&file).ok().flatten().unwrap_or(0);
+                items.push(Item {
+                    id: format!("{}", *next + 1),
+                    kind: Kind::Game,
+                    action: if existing { Action::Skip } else { Action::Copy },
+                    frontend,
+                    label,
+                    system: Some(system),
+                    sources: vec![file],
+                    dest: Some(destination),
+                    bytes,
+                    ops: if existing { Vec::new() } else { ops },
+                    reason: existing.then(|| "exists".to_owned()),
+                    detail: None,
+                });
+                *next += 1;
+            }
+        }
+    }
+}
+
+fn is_metadata(file: &Path) -> bool {
+    matches!(
+        extension(file).as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "txt"
+            | "xml"
+            | "lpl"
+            | "ini"
+            | "nfo"
+            | "srm"
+            | "sav"
+            | "db"
+            | "dat"
+            | "cfg"
+            | "sh"
+            | "md"
+    ) || file
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|ext| ext.starts_with("state"))
+}
+
+pub fn build_plan(library: &Library) -> Plan {
+    let frontends = detect(library);
+    let mut items = Vec::new();
+    let mut next = 0;
+    for detection in &frontends {
+        plan_psc_games(library, detection.frontend, &mut items, &mut next);
+        plan_roms(library, detection.frontend, &mut items, &mut next);
+    }
+    Plan {
+        has_lpsx: exists(library, "lpsx"),
+        frontends,
+        items,
+    }
+}
+
+/// Apply the non-skipped items. Existing destinations are left untouched.
+pub fn apply_plan(library: &Library, plan: &Plan) -> Result<Applied, String> {
+    let mut applied = Applied::default();
+    for item in &plan.items {
+        if item.action == Action::Skip {
+            continue;
+        }
+        for op in &item.ops {
+            match op {
+                Op::Copy { from, to } => {
+                    if library.file_len(to)?.is_some() {
+                        applied.existed += 1;
+                        continue;
+                    }
+                    let source = library.root.join(from);
+                    library.copy_verified(to, &source)?;
+                    applied.written += 1;
+                }
+                Op::Write { to, bytes } => {
+                    if library.file_len(to)?.is_some() {
+                        applied.existed += 1;
+                        continue;
+                    }
+                    library.write_verified(to, bytes)?;
+                    applied.written += 1;
+                }
+            }
+        }
+    }
+    Ok(applied)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(root: &Path, file: &str, contents: &[u8]) {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, contents).unwrap();
+    }
+
+    #[test]
+    fn detects_eris_and_migrates_a_psc_game_and_a_rom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        put(root, "lpsx/VERSION", b"LPSX v0.34.0\n");
+        put(
+            root,
+            "project_eris/pe_payload_version",
+            b"Version: v1.1.0\n",
+        );
+        put(
+            root,
+            "games/12/Game.ini",
+            b"[Game]\nDiscs=SLUS-00001\nTitle=Game One\nPublisher=Pub\nYear=1998\n",
+        );
+        put(
+            root,
+            "games/12/SLUS-00001.cue",
+            b"FILE \"SLUS-00001.bin\" BINARY\n",
+        );
+        put(root, "games/12/SLUS-00001.bin", b"disc");
+        put(root, "roms/snes/Zelda (USA).sfc", b"rom");
+        let library = Library::open(root).unwrap();
+        let detections = detect(&library);
+        assert_eq!(detections[0].frontend, Frontend::Eris);
+        assert_eq!(detections[0].version.as_deref(), Some("v1.1.0"));
+        let plan = build_plan(&library);
+        assert!(
+            plan.items
+                .iter()
+                .any(|item| item.dest == Some("games/psx/12".into()))
+        );
+        assert!(
+            plan.items
+                .iter()
+                .any(|item| item.dest == Some("games/snes/Zelda (USA).sfc".into()))
+        );
+        let applied = apply_plan(&library, &plan).unwrap();
+        assert!(applied.written > 0);
+        assert!(root.join("games/psx/12/SLUS-00001.bin").is_file());
+        assert!(root.join("games/psx/12/Game.ini").is_file());
+        assert!(root.join("games/snes/Zelda (USA).sfc").is_file());
+        let applied_again = apply_plan(&library, &plan).unwrap();
+        assert_eq!(applied_again.written, 0);
+        assert!(applied_again.existed > 0);
+    }
+}

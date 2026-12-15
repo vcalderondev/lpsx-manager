@@ -2,7 +2,7 @@ use crate::{
     autofill, backup, health,
     images::ArtKind,
     library::{Game, Layout, Library, Metadata, System},
-    ops, services,
+    migrate, ops, services,
 };
 use eframe::egui::{self, Color32, Context, FontData, FontDefinitions, FontFamily, RichText};
 use image::{DynamicImage, ImageReader, Limits};
@@ -23,6 +23,7 @@ enum View {
     Check,
     Bulk,
     Backup,
+    Migrate,
     Updates,
 }
 
@@ -44,6 +45,7 @@ enum Loaded {
         outcomes: Vec<autofill::Outcome>,
     },
     Backup(String),
+    MigrationPlan(migrate::Plan),
 }
 
 pub struct Manager {
@@ -70,6 +72,7 @@ pub struct Manager {
     bulk: Option<Vec<autofill::Outcome>>,
     backup_result: Option<String>,
     backup_include_games: bool,
+    migration_plan: Option<migrate::Plan>,
 }
 
 impl Manager {
@@ -122,6 +125,7 @@ impl Manager {
             bulk: None,
             backup_result: None,
             backup_include_games: false,
+            migration_plan: None,
         }
     }
 
@@ -204,6 +208,7 @@ impl Manager {
                 self.status = notice;
                 self.issues = None;
                 self.bulk = None;
+                self.migration_plan = None;
             }
             Ok(Loaded::Search(matches)) => {
                 self.match_index = if matches.results.is_empty() {
@@ -259,6 +264,11 @@ impl Manager {
                 self.status = message.clone();
                 self.error = false;
                 self.backup_result = Some(message);
+            }
+            Ok(Loaded::MigrationPlan(plan)) => {
+                self.status = plan.summarize();
+                self.error = false;
+                self.migration_plan = Some(plan);
             }
             Err(error) => self.set_error(error),
         }
@@ -446,6 +456,7 @@ impl Manager {
                 ui.selectable_value(&mut self.view, View::Check, "Library check");
                 ui.selectable_value(&mut self.view, View::Bulk, "Bulk autocomplete");
                 ui.selectable_value(&mut self.view, View::Backup, "Backup");
+                ui.selectable_value(&mut self.view, View::Migrate, "Migrate");
                 ui.selectable_value(&mut self.view, View::Updates, "Updates");
             });
     }
@@ -1107,6 +1118,116 @@ impl Manager {
             ui.label(result);
         }
     }
+
+    fn run_migration_plan(&mut self, ctx: &Context) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        self.migration_plan = None;
+        self.start(ctx, "Looking for other frontends…", move || {
+            Ok(Loaded::MigrationPlan(migrate::build_plan(&library)))
+        });
+    }
+
+    fn apply_migration(&mut self, ctx: &Context, destination: PathBuf, plan: migrate::Plan) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let root = library.root.clone();
+        self.start(ctx, "Backing up and migrating…", move || {
+            let backup_result = backup::backup_stick(&library, &destination, false)?;
+            let applied = migrate::apply_plan(&library, &plan)?;
+            Ok(Loaded::Library {
+                library: Library::open(root)?,
+                selected: None,
+                notice: format!(
+                    "Migrated after backup at {}. {} files written, {} already there.",
+                    backup_result.folder.display(),
+                    applied.written,
+                    applied.existed
+                ),
+            })
+        });
+    }
+
+    fn migrate_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
+        ui.heading("Migrate from another frontend");
+        ui.label("Project Eris, BleemSync, AutoBleem and RetroBoot games can be copied into LPSX. The plan only reads; applying it never overwrites an existing destination and makes a backup first.");
+        if self.library.is_none() {
+            ui.label("Open a USB library first.");
+            return;
+        }
+        if ui
+            .add_enabled(
+                self.pending.is_none(),
+                egui::Button::new("Build migration plan"),
+            )
+            .clicked()
+        {
+            self.run_migration_plan(ctx);
+        }
+        let Some(plan) = self.migration_plan.clone() else {
+            return;
+        };
+        if plan.frontends.is_empty() {
+            ui.label("No supported frontend was found on this stick.");
+            return;
+        }
+        ui.separator();
+        for detection in &plan.frontends {
+            ui.label(format!(
+                "{}{}",
+                detection.frontend.name(),
+                detection
+                    .version
+                    .as_ref()
+                    .map(|version| format!(" · {version}"))
+                    .unwrap_or_default()
+            ));
+        }
+        ui.label(plan.summarize());
+        let candidates = plan
+            .items
+            .iter()
+            .filter(|item| item.action != migrate::Action::Skip)
+            .count();
+        if candidates == 0 {
+            ui.label("There is nothing to migrate.");
+            return;
+        }
+        if ui
+            .add_enabled(
+                self.pending.is_none(),
+                egui::Button::new("Choose backup folder and migrate"),
+            )
+            .clicked()
+            && let Some(destination) = rfd::FileDialog::new()
+                .set_title("Choose the backup folder")
+                .pick_folder()
+        {
+            self.apply_migration(ctx, destination, plan.clone());
+        }
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt("migration")
+            .show(ui, |ui| {
+                for item in &plan.items {
+                    ui.label(format!(
+                        "{} · {} · {}",
+                        item.action.label(),
+                        item.kind.label(),
+                        item.label
+                    ));
+                    if let Some(destination) = &item.dest {
+                        ui.small(destination.display().to_string());
+                    }
+                    if let Some(reason) = &item.reason {
+                        ui.small(format!("Skipped: {reason}"));
+                    }
+                    ui.separator();
+                }
+            });
+    }
 }
 
 const SEARCH_FIELDS: [&str; 7] = [
@@ -1281,6 +1402,7 @@ impl eframe::App for Manager {
             View::Check => self.check_view(ui, ctx),
             View::Bulk => self.bulk_view(ui, ctx),
             View::Backup => self.backup_view(ui, ctx),
+            View::Migrate => self.migrate_view(ui, ctx),
             View::Updates => self.updates(ui, ctx),
         });
     }

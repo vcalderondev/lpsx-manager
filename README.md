@@ -37,15 +37,18 @@ Choose individual fields or **Select all** before copying them into the editor.
   or covers. Existing data is kept, and results that need review are reported.
 - **Backup** copies the stick to a folder on the computer, optionally including
   game images. Every copied file is verified and the stick is only read.
+- **Migrate** detects Project Eris, BleemSync, AutoBleem and RetroBoot, shows a
+  plan, makes a backup, and copies PlayStation games and ROMs into the LPSX
+  layout without overwriting existing destinations.
 - **Reload** reads the selected library again. Use **Close** before removing it.
 - **Updates** looks up the latest console release and verifies its manifest when
   a checksum is available. **Install or update on this USB stick** downloads the
   release, verifies every file, and preserves settings, saves, games and edited
   configuration files.
 
-The Rust build is a development preview. Migration from other frontends, scenes
-and music, and the remaining workflows tracked by the workspace parity matrix
-are pending.
+The Rust build is a development preview. Saves, cores, configuration, playlists
+and apps from other frontends, scenes and music, and the remaining workflows
+tracked by the workspace parity matrix are pending.
 
 ## Public builds
 
@@ -61,6 +64,7 @@ There are no public native builds yet. The previous desktop manager is retired.
 - `src/health.rs` checks a library and applies verified repairs.
 - `src/autofill.rs` matches games and fills empty information and covers.
 - `src/backup.rs` copies and verifies a backup of the stick.
+- `src/migrate.rs` detects other frontends and applies a migration plan.
 - `src/update.rs` installs and updates LPSX from published releases.
 - `src/services.rs` retrieves public metadata, covers, and release manifests.
 - `assets/` contains the LPSX mark and Outfit font. The font license is kept
