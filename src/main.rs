@@ -3,6 +3,7 @@
 mod app;
 mod autofill;
 mod backup;
+mod disc_audio;
 mod eris;
 mod health;
 mod images;

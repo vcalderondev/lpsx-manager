@@ -2,6 +2,7 @@
 //! its files, verifies them and renders its MIDI to the `music.wav` LPSX plays.
 
 use crate::{
+    disc_audio,
     library::{Game, Layout, Library, System},
     services::{self, Scene, SceneIndex},
     synth,
@@ -33,6 +34,7 @@ pub struct Row {
     pub title: String,
     pub status: Status,
     pub local: Option<PathBuf>,
+    pub tracks: Vec<disc_audio::AudioTrack>,
     pub scene: Option<Scene>,
     pub matched_by: Option<&'static str>,
 }
@@ -144,10 +146,15 @@ pub fn plan(library: &Library, index: &SceneIndex) -> Vec<Row> {
     for system in &library.systems {
         for game in &system.games {
             let local = local_music(library, game);
+            let tracks = if local.is_none() {
+                disc_audio::game_audio_tracks(library, game)
+            } else {
+                Vec::new()
+            };
             let scene = match_scene(index, game);
             let status = if local.is_some() {
                 Status::OnStick
-            } else if scene.is_some() {
+            } else if !tracks.is_empty() || scene.is_some() {
                 Status::Available
             } else {
                 Status::None
@@ -158,12 +165,33 @@ pub fn plan(library: &Library, index: &SceneIndex) -> Vec<Row> {
                 title: game.metadata.title.clone(),
                 status,
                 local,
+                tracks,
                 scene: scene.map(|(scene, _)| scene.clone()),
                 matched_by: scene.map(|(_, by)| by),
             });
         }
     }
     rows
+}
+
+/// Write the selected CD audio track as music.wav, the same 22.05 kHz stereo PCM the
+/// browser manager produces. User music already on the stick is never replaced.
+pub fn install_disc(
+    library: &Library,
+    game: &Game,
+    track: &disc_audio::AudioTrack,
+) -> Result<Vec<PathBuf>, String> {
+    let (wav, ogg, _) = music_paths(game);
+    if library.file_len(&ogg).ok().flatten().is_some()
+        || library.file_len(&wav).ok().flatten().is_some()
+    {
+        return Err("The game already has music.ogg or music.wav.".into());
+    }
+    let pcm = disc_audio::read_track(library, track, disc_audio::WAV_MAX_SECONDS)?;
+    let mut pcm = disc_audio::halve_rate(pcm);
+    disc_audio::fade_ends(&mut pcm);
+    library.write_verified(&wav, &disc_audio::stereo_wav(&pcm))?;
+    Ok(vec![wav])
 }
 
 fn sha256(bytes: &[u8]) -> String {

@@ -1,5 +1,5 @@
 use crate::{
-    autofill, backup, health,
+    autofill, backup, disc_audio, health,
     images::ArtKind,
     library::{Game, Layout, Library, Metadata, System},
     migrate, music, ops, services,
@@ -1274,6 +1274,21 @@ impl Manager {
         });
     }
 
+    fn install_disc_music(&mut self, ctx: &Context, game: Game, track: disc_audio::AudioTrack) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let root = library.root.clone();
+        self.start(ctx, "Reading the disc track…", move || {
+            let written = music::install_disc(&library, &game, &track)?;
+            Ok(Loaded::Library {
+                library: Library::open(root)?,
+                selected: Some(game.key),
+                notice: format!("Wrote {}.", written[0].display()),
+            })
+        });
+    }
+
     fn music_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         ui.heading("Music");
         ui.label("Find scenes with original music for the games on the stick. Existing music.ogg or music.wav files are never replaced.");
@@ -1291,7 +1306,8 @@ impl Manager {
             return;
         };
         ui.separator();
-        let mut install = None;
+        let mut install_scene = None;
+        let mut install_disc = None;
         egui::ScrollArea::vertical()
             .id_salt("music")
             .show(ui, |ui| {
@@ -1303,6 +1319,17 @@ impl Manager {
                     if let Some(local) = &row.local {
                         ui.small(format!("On stick: {}", local.display()));
                     }
+                    if let Some(track) = disc_audio::default_track(&row.tracks) {
+                        ui.small(format!(
+                            "From your disc · track {} ({:.0} s)",
+                            track.number, track.seconds
+                        ));
+                        if row.status == music::Status::Available
+                            && ui.button("Install disc track").clicked()
+                        {
+                            install_disc = Some((row.key.clone(), track.clone()));
+                        }
+                    }
                     if let Some(scene) = &row.scene {
                         ui.small(format!(
                             "{} · {}{}",
@@ -1313,15 +1340,24 @@ impl Manager {
                                 .unwrap_or_default()
                         ));
                         if row.status == music::Status::Available
-                            && ui.button("Install music").clicked()
+                            && ui.button("Install scene music").clicked()
                         {
-                            install = Some((row.key.clone(), scene.clone()));
+                            install_scene = Some((row.key.clone(), scene.clone()));
                         }
                     }
                     ui.separator();
                 }
             });
-        if let Some((key, scene)) = install
+        if let Some((key, track)) = install_disc
+            && let Some(library) = self.library.clone()
+        {
+            for system in &library.systems {
+                if let Some(game) = system.games.iter().find(|game| game.key == key) {
+                    self.install_disc_music(ctx, game.clone(), track);
+                    break;
+                }
+            }
+        } else if let Some((key, scene)) = install_scene
             && let Some(library) = self.library.clone()
         {
             for system in &library.systems {
