@@ -12,6 +12,7 @@ mod library;
 mod migrate;
 mod music;
 mod ops;
+mod seq;
 mod services;
 mod synth;
 mod theme;

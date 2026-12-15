@@ -823,8 +823,17 @@ pub fn render_midi(data: &[u8], rate: u32, max_seconds: f32) -> Result<Rendered,
 
 /// A 16-bit PCM mono WAV, the format LPSX plays from `music.wav`.
 pub fn mono_wav(rendered: &Rendered) -> Vec<u8> {
-    let samples = rendered.left.len();
-    let data_bytes = samples * 2;
+    let samples = rendered
+        .left
+        .iter()
+        .zip(&rendered.right)
+        .map(|(left, right)| (left + right) * 0.5)
+        .collect::<Vec<_>>();
+    mono_wav_from(&samples, rendered.rate)
+}
+
+pub fn mono_wav_from(samples: &[f32], rate: u32) -> Vec<u8> {
+    let data_bytes = samples.len() * 2;
     let mut out = Vec::with_capacity(44 + data_bytes);
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&((36 + data_bytes) as u32).to_le_bytes());
@@ -832,15 +841,14 @@ pub fn mono_wav(rendered: &Rendered) -> Vec<u8> {
     out.extend_from_slice(&16_u32.to_le_bytes());
     out.extend_from_slice(&1_u16.to_le_bytes());
     out.extend_from_slice(&1_u16.to_le_bytes());
-    out.extend_from_slice(&rendered.rate.to_le_bytes());
-    out.extend_from_slice(&(rendered.rate * 2).to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
     out.extend_from_slice(&2_u16.to_le_bytes());
     out.extend_from_slice(&16_u16.to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&(data_bytes as u32).to_le_bytes());
-    for index in 0..samples {
-        let mixed = (rendered.left[index] + rendered.right[index]) * 0.5;
-        let value = (mixed * 32767.0).clamp(-32768.0, 32767.0).round() as i16;
+    for sample in samples {
+        let value = (sample * 32767.0).clamp(-32768.0, 32767.0).round() as i16;
         out.extend_from_slice(&value.to_le_bytes());
     }
     out

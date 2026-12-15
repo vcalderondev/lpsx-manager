@@ -4,6 +4,7 @@
 use crate::{
     audio_decode, disc_audio,
     library::{Game, Layout, Library, System},
+    seq,
     services::{self, Scene, SceneIndex},
     synth, xa_audio,
 };
@@ -38,6 +39,7 @@ pub struct Row {
     pub local: Option<PathBuf>,
     pub tracks: Vec<disc_audio::AudioTrack>,
     pub xa: Option<(xa_audio::XaFile, xa_audio::XaStream)>,
+    pub sequence: Option<seq::FoundSeq>,
     pub scene: Option<Scene>,
     pub matched_by: Option<&'static str>,
 }
@@ -166,10 +168,17 @@ pub fn plan(library: &Library, index: &SceneIndex) -> Vec<Row> {
             } else {
                 None
             };
+            let sequence = if local.is_none() && tracks.is_empty() && xa.is_none() {
+                find_sequences(library, game)
+                    .into_iter()
+                    .max_by(|left, right| left.seconds.total_cmp(&right.seconds))
+            } else {
+                None
+            };
             let scene = match_scene(index, game);
             let status = if local.is_some() {
                 Status::OnStick
-            } else if !tracks.is_empty() || xa.is_some() || scene.is_some() {
+            } else if !tracks.is_empty() || xa.is_some() || sequence.is_some() || scene.is_some() {
                 Status::Available
             } else {
                 Status::None
@@ -182,6 +191,7 @@ pub fn plan(library: &Library, index: &SceneIndex) -> Vec<Row> {
                 local,
                 tracks,
                 xa,
+                sequence,
                 scene: scene.map(|(scene, _)| scene.clone()),
                 matched_by: scene.map(|(_, by)| by),
             });
@@ -227,6 +237,64 @@ pub fn install_disc(
     let mut pcm = disc_audio::halve_rate(pcm);
     disc_audio::fade_ends(&mut pcm);
     library.write_verified(&wav, &disc_audio::stereo_wav(&pcm))?;
+    Ok(vec![wav])
+}
+
+fn find_sequences(library: &Library, game: &Game) -> Vec<seq::FoundSeq> {
+    let Some((path, sector_size)) = disc_audio::game_data_track(library, game) else {
+        return Vec::new();
+    };
+    let Ok(mut file) = File::open(library.root.join(&path)) else {
+        return Vec::new();
+    };
+    let mut finder = seq::SeqFinder::new(seq::akao_version_for(&game.metadata.title));
+    let chunk_sectors = 1024_u64;
+    let mut buffer = vec![0_u8; (sector_size * chunk_sectors) as usize];
+    loop {
+        let read = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(_) => break,
+        };
+        let user = seq::user_data(&buffer[..read], sector_size as usize);
+        finder.feed(&user);
+        if read < buffer.len() {
+            break;
+        }
+    }
+    finder.finish()
+}
+
+/// Render a sequenced song from the disc into music.wav.
+pub fn install_seq(
+    library: &Library,
+    game: &Game,
+    sequence: &seq::FoundSeq,
+) -> Result<Vec<PathBuf>, String> {
+    let (wav, ogg, _) = music_paths(game);
+    if library.file_len(&ogg).ok().flatten().is_some()
+        || library.file_len(&wav).ok().flatten().is_some()
+    {
+        return Err("The game already has music.ogg or music.wav.".into());
+    }
+    let rendered = synth::render_midi(
+        &sequence.midi,
+        disc_audio::WAV_RATE,
+        disc_audio::WAV_MAX_SECONDS as f32,
+    )?;
+    let mono = rendered
+        .left
+        .iter()
+        .zip(&rendered.right)
+        .map(|(left, right)| (left + right) * 0.5)
+        .collect::<Vec<_>>();
+    let mut pcm = disc_audio::Pcm {
+        left: mono.clone(),
+        right: mono,
+        rate: rendered.rate,
+    };
+    disc_audio::fade_ends(&mut pcm);
+    library.write_verified(&wav, &synth::mono_wav_from(&pcm.left, pcm.rate))?;
     Ok(vec![wav])
 }
 

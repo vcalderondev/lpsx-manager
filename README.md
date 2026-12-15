@@ -53,6 +53,8 @@ Choose individual fields or **Select all** before copying them into the editor.
   into `music.wav`. CD audio tracks of `.cue`/`.bin` disc images are written as
   22.05 kHz stereo `music.wav`. CD-XA audio inside the disc's data track is found
   through the ISO file system, demultiplexed and decoded from ADPCM to PCM.
+  Sony SEQ and Square AKAO scores found on the disc are converted to MIDI and
+  rendered with LPSX's synthesizer.
   Existing `music.ogg` and `music.wav` files are never replaced by those
   sources. **Use my file…** imports an Ogg, WAV, MP3, M4A/AAC, FLAC or AIFF of
   the user's own for any game and removes the other music format.
@@ -62,8 +64,8 @@ Choose individual fields or **Select all** before copying them into the editor.
   release, verifies every file, and preserves settings, saves, games and edited
   configuration files.
 
-The Rust build is a development preview. Sequenced music, Opus imports, and the
-remaining workflows tracked by the workspace parity matrix are pending.
+The Rust build is a development preview. Opus imports and the remaining
+workflows tracked by the workspace parity matrix are pending.
 
 ## Public builds
 
@@ -85,6 +87,7 @@ There are no public native builds yet. The previous desktop manager is retired.
 - `src/disc_audio.rs` reads CD audio tracks from cue sheets and disc images.
 - `src/audio_decode.rs` decodes the user's own compressed audio files to PCM.
 - `src/xa_audio.rs` finds and decodes CD-XA audio in the data track.
+- `src/seq.rs` turns Sony SEQ and Square AKAO scores into MIDI.
 - `src/synth.rs` renders scene MIDI into the WAV the dashboard plays.
 - `src/update.rs` installs and updates LPSX from published releases.
 - `src/services.rs` retrieves public metadata, covers, and release manifests.

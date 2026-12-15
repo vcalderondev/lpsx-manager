@@ -2,7 +2,7 @@ use crate::{
     autofill, backup, disc_audio, health,
     images::ArtKind,
     library::{Game, Layout, Library, Metadata, System},
-    migrate, music, ops, services, theme, xa_audio,
+    migrate, music, ops, seq, services, theme, xa_audio,
 };
 use eframe::egui::{self, Color32, Context, RichText};
 use image::{DynamicImage, ImageReader, Limits};
@@ -1617,6 +1617,21 @@ impl Manager {
         });
     }
 
+    fn install_sequence_music(&mut self, ctx: &Context, game: Game, sequence: seq::FoundSeq) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let root = library.root.clone();
+        self.start(ctx, "Rendering sequenced music…", move || {
+            let written = music::install_seq(&library, &game, &sequence)?;
+            Ok(Loaded::Library {
+                library: Library::open(root)?,
+                selected: Some(game.key),
+                notice: format!("Wrote {}.", written[0].display()),
+            })
+        });
+    }
+
     fn music_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         page_intro(
             ui,
@@ -1641,6 +1656,7 @@ impl Manager {
         let mut install_scene = None;
         let mut install_disc = None;
         let mut install_xa = None;
+        let mut install_sequence = None;
         let mut import = None;
         egui::ScrollArea::vertical()
             .id_salt("music")
@@ -1673,6 +1689,17 @@ impl Manager {
                             && ui.button("Install XA audio").clicked()
                         {
                             install_xa = Some((row.key.clone(), file.clone(), stream.clone()));
+                        }
+                    }
+                    if let Some(sequence) = &row.sequence {
+                        ui.small(format!(
+                            "From your disc (sequence) · {:.0} s · {} tracks",
+                            sequence.seconds, sequence.tracks
+                        ));
+                        if row.status == music::Status::Available
+                            && ui.button("Install sequenced music").clicked()
+                        {
+                            install_sequence = Some((row.key.clone(), sequence.clone()));
                         }
                     }
                     if let Some(scene) = &row.scene {
@@ -1727,6 +1754,15 @@ impl Manager {
             for system in &library.systems {
                 if let Some(game) = system.games.iter().find(|game| game.key == key) {
                     self.install_xa_music(ctx, game.clone(), file, stream);
+                    break;
+                }
+            }
+        } else if let Some((key, sequence)) = install_sequence
+            && let Some(library) = self.library.clone()
+        {
+            for system in &library.systems {
+                if let Some(game) = system.games.iter().find(|game| game.key == key) {
+                    self.install_sequence_music(ctx, game.clone(), sequence);
                     break;
                 }
             }
