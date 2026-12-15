@@ -39,15 +39,17 @@ Choose individual fields or **Select all** before copying them into the editor.
   game images. Every copied file is verified and the stick is only read.
 - **Migrate** detects Project Eris, BleemSync, AutoBleem and RetroBoot, shows a
   plan, makes a backup, and copies PlayStation games and ROMs into the LPSX
-  layout without overwriting existing destinations.
+  layout without overwriting existing destinations. PlayStation memory cards are
+  converted to `.srm`, RetroArch saves and system files are copied, and other
+  frontends' save states and options that cannot be carried safely are reported.
 - **Reload** reads the selected library again. Use **Close** before removing it.
 - **Updates** looks up the latest console release and verifies its manifest when
   a checksum is available. **Install or update on this USB stick** downloads the
   release, verifies every file, and preserves settings, saves, games and edited
   configuration files.
 
-The Rust build is a development preview. Saves, cores, configuration, playlists
-and apps from other frontends, scenes and music, and the remaining workflows
+The Rust build is a development preview. Cores, configuration, playlists and
+apps from other frontends, scenes and music, and the remaining workflows
 tracked by the workspace parity matrix are pending.
 
 ## Public builds

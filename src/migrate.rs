@@ -3,6 +3,7 @@
 //! overwrites an existing destination.
 
 use crate::library::{Library, decode};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -65,6 +66,9 @@ impl Action {
 pub enum Kind {
     Game,
     Art,
+    Save,
+    State,
+    System,
 }
 
 impl Kind {
@@ -72,6 +76,9 @@ impl Kind {
         match self {
             Self::Game => "game",
             Self::Art => "art",
+            Self::Save => "save",
+            Self::State => "state",
+            Self::System => "system",
         }
     }
 }
@@ -264,6 +271,165 @@ fn title_from_stem(name: &str) -> String {
     }
 }
 
+fn claim(claimed: &mut BTreeSet<String>, destination: &Path) -> bool {
+    claimed.insert(destination.to_string_lossy().to_lowercase())
+}
+
+fn memcard_raw(bytes: &[u8]) -> Option<Vec<u8>> {
+    const SIZE: usize = 128 * 1024;
+    let raw = if bytes.len() == SIZE && bytes.starts_with(b"MC") {
+        bytes.to_vec()
+    } else if bytes.len() == SIZE + 3904
+        && bytes.starts_with(b"123-456-STD")
+        && bytes[3904..].starts_with(b"MC")
+    {
+        bytes[3904..].to_vec()
+    } else if bytes.len() == SIZE + 64
+        && bytes.starts_with(b"VgsM")
+        && bytes[64..].starts_with(b"MC")
+    {
+        bytes[64..].to_vec()
+    } else {
+        return None;
+    };
+    Some(raw)
+}
+
+fn memcard_empty(raw: &[u8]) -> bool {
+    !(1..16).any(|index| raw.get(index * 128) == Some(&0x51))
+}
+
+fn retroarch_root(frontend: Frontend) -> Option<&'static str> {
+    match frontend {
+        Frontend::Eris => Some("project_eris/opt/retroarch"),
+        Frontend::BleemSync => Some("bleemsync/opt/retroarch"),
+        Frontend::AutoBleem | Frontend::RetroBoot => Some("retroarch"),
+        Frontend::BleemSync0 => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_psc_saves(
+    library: &Library,
+    frontend: Frontend,
+    name: &str,
+    game_dir: &Path,
+    ini_text: &str,
+    disc1: &str,
+    title: &str,
+    items: &mut Vec<Item>,
+    next: &mut usize,
+    claimed: &mut BTreeSet<String>,
+) {
+    let shared = ini_value(ini_text, "memcard").unwrap_or_default();
+    let card = if frontend == Frontend::AutoBleem
+        && !shared.trim().is_empty()
+        && !shared.trim().eq_ignore_ascii_case("SONY")
+    {
+        Some(
+            PathBuf::from("Games/!MemCards")
+                .join(shared.trim())
+                .join("card1.mcd"),
+        )
+    } else if frontend == Frontend::AutoBleem {
+        let path = PathBuf::from("Games/!SaveStates")
+            .join(name)
+            .join("card1.mcd");
+        library.file_len(&path).ok().flatten().map(|_| path)
+    } else {
+        let path = game_dir.join(".pcsx/memcards/card1.mcd");
+        library.file_len(&path).ok().flatten().map(|_| path)
+    };
+    if let Some(card) = card {
+        let destination = PathBuf::from("lpsx/retroarch/saves").join(format!("{disc1}.srm"));
+        let bytes = library.read_file(&card).ok();
+        let raw = bytes.as_deref().and_then(memcard_raw);
+        let (action, reason, data) = match raw {
+            None => (Action::Skip, Some("bad-memcard".to_owned()), None),
+            Some(raw) if memcard_empty(&raw) => {
+                (Action::Skip, Some("empty-memcard".to_owned()), None)
+            }
+            Some(_) if exists(library, &destination.to_string_lossy()) => {
+                (Action::Skip, Some("exists".to_owned()), None)
+            }
+            Some(raw) => {
+                if claim(claimed, &destination) {
+                    (Action::Convert, None, Some(raw))
+                } else {
+                    (Action::Skip, Some("duplicate".to_owned()), None)
+                }
+            }
+        };
+        let ops = data
+            .map(|raw| {
+                vec![Op::Write {
+                    to: destination.clone(),
+                    bytes: raw,
+                }]
+            })
+            .unwrap_or_default();
+        items.push(Item {
+            id: format!("{}", *next + 1),
+            kind: Kind::Save,
+            action,
+            frontend,
+            label: title.to_owned(),
+            system: Some("psx".into()),
+            sources: vec![card],
+            dest: Some(destination),
+            bytes: 128 * 1024,
+            ops,
+            reason,
+            detail: None,
+        });
+        *next += 1;
+    }
+    let card2 = game_dir.join(".pcsx/memcards/card2.mcd");
+    if let Some(raw) = library
+        .read_file(&card2)
+        .ok()
+        .and_then(|bytes| memcard_raw(&bytes))
+        && !memcard_empty(&raw)
+    {
+        items.push(Item {
+            id: format!("{}", *next + 1),
+            kind: Kind::Save,
+            action: Action::Skip,
+            frontend,
+            label: title.to_owned(),
+            system: Some("psx".into()),
+            sources: vec![card2],
+            dest: None,
+            bytes: 0,
+            ops: Vec::new(),
+            reason: Some("card2".into()),
+            detail: None,
+        });
+        *next += 1;
+    }
+    let states_dir = game_dir.join(".pcsx/sstates");
+    let mut states = Vec::new();
+    walk(library, &states_dir, 1, &mut states);
+    if !states.is_empty() {
+        let count = states.len();
+        items.push(Item {
+            id: format!("{}", *next + 1),
+            kind: Kind::State,
+            action: Action::Skip,
+            frontend,
+            label: title.to_owned(),
+            system: Some("psx".into()),
+            sources: states,
+            dest: None,
+            bytes: 0,
+            ops: Vec::new(),
+            reason: Some("stock-state".into()),
+            detail: Some(count.to_string()),
+        });
+        *next += 1;
+    }
+}
+
 fn normalized(name: &str) -> String {
     name.chars()
         .filter(char::is_ascii_alphanumeric)
@@ -453,7 +619,13 @@ fn cue_or_m3u_companions(library: &Library, path: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn plan_psc_games(library: &Library, frontend: Frontend, items: &mut Vec<Item>, next: &mut usize) {
+fn plan_psc_games(
+    library: &Library,
+    frontend: Frontend,
+    items: &mut Vec<Item>,
+    next: &mut usize,
+    claimed: &mut BTreeSet<String>,
+) {
     for (directory, game_data) in game_dirs(frontend) {
         for name in list_dirs(library, directory) {
             if name.starts_with(['!', '.']) {
@@ -619,6 +791,10 @@ fn plan_psc_games(library: &Library, frontend: Frontend, items: &mut Vec<Item>, 
                 .iter()
                 .filter_map(|file| library.file_len(file).ok().flatten())
                 .sum();
+            plan_psc_saves(
+                library, frontend, &name, &game_dir, &ini_text, &disc1, &title, items, next,
+                claimed,
+            );
             items.push(Item {
                 id: format!("{}", *next + 1),
                 kind: Kind::Game,
@@ -826,13 +1002,139 @@ fn is_metadata(file: &Path) -> bool {
         .is_some_and(|ext| ext.starts_with("state"))
 }
 
+fn plan_retroarch(
+    library: &Library,
+    frontend: Frontend,
+    items: &mut Vec<Item>,
+    next: &mut usize,
+    claimed: &mut BTreeSet<String>,
+) {
+    let Some(root) = retroarch_root(frontend) else {
+        return;
+    };
+    let saves_root = PathBuf::from(root).join("saves");
+    let mut saves = Vec::new();
+    walk(library, &saves_root, 4, &mut saves);
+    for file in saves {
+        let relative = file
+            .strip_prefix(&saves_root)
+            .unwrap_or(&file)
+            .to_path_buf();
+        let relative_text = relative.to_string_lossy().replace('\\', "/");
+        let destination = if relative_text.to_lowercase().starts_with("psp/") {
+            PathBuf::from("lpsx/retroarch/saves").join(&relative)
+        } else {
+            let ext = extension(&file);
+            if !matches!(
+                ext.as_str(),
+                "srm" | "sav" | "rtc" | "eep" | "sra" | "fla" | "mpk" | "ldci"
+            ) {
+                continue;
+            }
+            PathBuf::from("lpsx/retroarch/saves").join(file_name(&file))
+        };
+        let (action, reason) = if exists(library, &destination.to_string_lossy()) {
+            (Action::Skip, Some("exists".to_owned()))
+        } else if claim(claimed, &destination) {
+            (Action::Copy, None)
+        } else {
+            (Action::Skip, Some("duplicate".to_owned()))
+        };
+        let label = file_name(&file);
+        let bytes = library.file_len(&file).ok().flatten().unwrap_or(0);
+        let source = file.clone();
+        let target = destination.clone();
+        items.push(Item {
+            id: format!("{}", *next + 1),
+            kind: Kind::Save,
+            action,
+            frontend,
+            label,
+            system: None,
+            sources: vec![file],
+            dest: Some(destination),
+            bytes,
+            ops: if action == Action::Skip {
+                Vec::new()
+            } else {
+                vec![Op::Copy {
+                    from: source,
+                    to: target,
+                }]
+            },
+            reason,
+            detail: None,
+        });
+        *next += 1;
+    }
+    let system_root = PathBuf::from(root).join("system");
+    let mut system_files = Vec::new();
+    walk(library, &system_root, 3, &mut system_files);
+    for file in system_files {
+        let relative = file
+            .strip_prefix(&system_root)
+            .unwrap_or(&file)
+            .to_path_buf();
+        if relative
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_lowercase()
+            .starts_with("ppsspp/")
+        {
+            continue;
+        }
+        let destination = PathBuf::from("lpsx/retroarch/system").join(&relative);
+        let exists_here = exists(library, &destination.to_string_lossy());
+        items.push(Item {
+            id: format!("{}", *next + 1),
+            kind: Kind::System,
+            action: if exists_here {
+                Action::Skip
+            } else {
+                Action::Copy
+            },
+            frontend,
+            label: relative.to_string_lossy().into_owned(),
+            system: None,
+            sources: vec![file.clone()],
+            dest: Some(destination.clone()),
+            bytes: library.file_len(&file).ok().flatten().unwrap_or(0),
+            ops: if exists_here {
+                Vec::new()
+            } else {
+                vec![Op::Copy {
+                    from: file,
+                    to: destination,
+                }]
+            },
+            reason: exists_here.then(|| "exists".to_owned()),
+            detail: None,
+        });
+        *next += 1;
+    }
+}
+
 pub fn build_plan(library: &Library) -> Plan {
     let frontends = detect(library);
     let mut items = Vec::new();
     let mut next = 0;
+    let mut claimed = BTreeSet::new();
     for detection in &frontends {
-        plan_psc_games(library, detection.frontend, &mut items, &mut next);
+        plan_psc_games(
+            library,
+            detection.frontend,
+            &mut items,
+            &mut next,
+            &mut claimed,
+        );
         plan_roms(library, detection.frontend, &mut items, &mut next);
+        plan_retroarch(
+            library,
+            detection.frontend,
+            &mut items,
+            &mut next,
+            &mut claimed,
+        );
     }
     Plan {
         has_lpsx: exists(library, "lpsx"),
@@ -904,6 +1206,16 @@ mod tests {
             b"FILE \"SLUS-00001.bin\" BINARY\n",
         );
         put(root, "games/12/SLUS-00001.bin", b"disc");
+        let mut card = vec![0_u8; 128 * 1024];
+        card[..2].copy_from_slice(b"MC");
+        card[128] = 0x51;
+        put(root, "games/12/.pcsx/memcards/card1.mcd", &card);
+        put(root, "project_eris/opt/retroarch/saves/Zelda.srm", b"save");
+        put(
+            root,
+            "project_eris/opt/retroarch/system/scph1001.bin",
+            b"bios",
+        );
         put(root, "roms/snes/Zelda (USA).sfc", b"rom");
         let library = Library::open(root).unwrap();
         let detections = detect(&library);
@@ -920,10 +1232,27 @@ mod tests {
                 .iter()
                 .any(|item| item.dest == Some("games/snes/Zelda (USA).sfc".into()))
         );
+        assert!(plan.items.iter().any(|item| {
+            item.kind == Kind::Save
+                && item.dest == Some("lpsx/retroarch/saves/SLUS-00001.srm".into())
+                && item.action == Action::Convert
+        }));
+        assert!(plan.items.iter().any(|item| {
+            item.kind == Kind::Save && item.label == "Zelda.srm" && item.action == Action::Copy
+        }));
+        assert!(plan.items.iter().any(|item| {
+            item.kind == Kind::System
+                && item.dest == Some("lpsx/retroarch/system/scph1001.bin".into())
+        }));
         let applied = apply_plan(&library, &plan).unwrap();
         assert!(applied.written > 0);
         assert!(root.join("games/psx/12/SLUS-00001.bin").is_file());
         assert!(root.join("games/psx/12/Game.ini").is_file());
+        assert_eq!(
+            fs::read(root.join("lpsx/retroarch/saves/SLUS-00001.srm")).unwrap(),
+            card
+        );
+        assert!(root.join("lpsx/retroarch/system/scph1001.bin").is_file());
         assert!(root.join("games/snes/Zelda (USA).sfc").is_file());
         let applied_again = apply_plan(&library, &plan).unwrap();
         assert_eq!(applied_again.written, 0);
