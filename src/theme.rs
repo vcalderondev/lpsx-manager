@@ -1,4 +1,4 @@
-//! Native desktop visual tokens derived from the LPSX guidelines: navy-black canvas,
+//! Native desktop visual tokens derived from the LPSX guidelines: black surfaces,
 //! white type, one accent, glass surfaces, Outfit type and rounded controls.
 
 use eframe::egui::{
@@ -7,10 +7,10 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
-pub const BG: Color32 = Color32::from_rgb(4, 6, 8);
-pub const SURFACE: Color32 = Color32::from_rgb(10, 16, 26);
-pub const SURFACE_2: Color32 = Color32::from_rgb(16, 25, 38);
-pub const SURFACE_3: Color32 = Color32::from_rgb(24, 36, 53);
+pub const BG: Color32 = Color32::from_rgb(0, 0, 0);
+pub const SURFACE: Color32 = Color32::from_rgb(10, 10, 11);
+pub const SURFACE_2: Color32 = Color32::from_rgb(18, 18, 20);
+pub const SURFACE_3: Color32 = Color32::from_rgb(26, 26, 29);
 pub const LINE: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 20);
 pub const LINE_STRONG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 42);
 pub const GLASS: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 20);
@@ -18,7 +18,7 @@ pub const GLASS_HOVER: Color32 = Color32::from_rgba_unmultiplied_const(255, 255,
 pub const GLASS_SELECTED: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 44);
 pub const GLASS_EDGE: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 38);
 pub const GLASS_EDGE_STRONG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 110);
-pub const GLASS_CARD: Color32 = Color32::from_rgba_unmultiplied_const(13, 22, 36, 232);
+pub const GLASS_CARD: Color32 = Color32::from_rgba_unmultiplied_const(13, 13, 15, 232);
 pub const FOCUS: Color32 = Color32::WHITE;
 pub const TEXT: Color32 = Color32::from_rgb(250, 250, 252);
 pub const TEXT_2: Color32 = Color32::from_rgba_unmultiplied_const(235, 235, 240, 199);
