@@ -1306,7 +1306,7 @@ impl Manager {
         let columns = (((available + gap) / (150.0 + gap)).floor() as usize).max(1);
         let card_width = ((available - columns.saturating_sub(1) as f32 * gap) / columns as f32)
             .clamp(150.0, 190.0);
-        let card_height = ui::game_card_height(card_width);
+        let card_height = ui::game_card_height(card_width, active.cover_aspect);
         let rows = indices.len().div_ceil(columns);
         let selected_key = self.selected.clone();
         let pending = self.pending.is_some();
@@ -1333,7 +1333,7 @@ impl Manager {
                             let Some(game) = active.games.get(index) else {
                                 continue;
                             };
-                            let state = thumbs.get(game);
+                            let state = thumbs.get(game, active.cover_aspect);
                             let (texture, loading) = match &state {
                                 thumbs::ThumbState::Ready(texture) => (Some(texture), false),
                                 thumbs::ThumbState::Loading => (None, true),
@@ -1353,6 +1353,7 @@ impl Manager {
                                 ui,
                                 ui::GameCard {
                                     width: card_width,
+                                    aspect: active.cover_aspect,
                                     title: &game.metadata.title,
                                     meta: &meta,
                                     texture,
@@ -1390,7 +1391,8 @@ impl Manager {
                     .find(|system| system.games.iter().any(|item| item.key == game.key))
             })
             .cloned();
-        let cover_state = self.thumbs.get(&game);
+        let cover_aspect = system.as_ref().map_or(1.0, |system| system.cover_aspect);
+        let cover_state = self.thumbs.get(&game, cover_aspect);
         let mut close_editor = false;
         egui::SidePanel::right("editor")
             .default_width(390.0)
@@ -3402,6 +3404,7 @@ mod tests {
             layout: Layout::PlayStation,
             extensions: vec!["cue".into()],
             media_art: "disc".into(),
+            cover_aspect: 1.0,
             origin: Origin::Lpsx,
             games,
         }

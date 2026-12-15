@@ -12,7 +12,9 @@ of the web repository. Its visual language is a native desktop interpretation of
 the LPSX guidelines, not a copy of the website: a black canvas, white type,
 glass surfaces, quiet platform tabs with an accent underline, one accent,
 Outfit, Font Awesome icons and the LPSX mark in the sidebar. Cover cards float
-with soft shadows; the selected game uses the same art in the editor.
+with soft shadows and follow each platform's retail box proportions (tall NES
+boxes, wide SNES and N64 boxes, square PSX and handheld covers), matching the
+console's shelf; the selected game uses the same art in the editor.
 The interface is assembled from shared [`src/ui.rs`](src/ui.rs) components so
 every screen uses the same buttons, pills, tabs, chips, cards and headers. The
 sidebar has a scrollable body and a footer pinned to the bottom with lpsx.dev, a

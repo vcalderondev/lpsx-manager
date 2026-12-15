@@ -30,6 +30,7 @@ pub enum ThumbState {
 struct Request {
     key: String,
     path: PathBuf,
+    aspect: f32,
 }
 
 pub struct ThumbCache {
@@ -60,7 +61,7 @@ impl ThumbCache {
                         };
                         request
                     };
-                    let image = load_thumbnail(&request.path);
+                    let image = load_thumbnail(&request.path, request.aspect);
                     if result_sender.send((request.key, image)).is_err() {
                         break;
                     }
@@ -95,7 +96,7 @@ impl ThumbCache {
         self.pending.clear();
     }
 
-    pub fn get(&mut self, game: &Game) -> ThumbState {
+    pub fn get(&mut self, game: &Game, aspect: f32) -> ThumbState {
         if let Some(cached) = self.textures.get(&game.key) {
             let state = match cached {
                 Some(texture) => ThumbState::Ready(texture.clone()),
@@ -116,6 +117,7 @@ impl ThumbCache {
             .send(Request {
                 key: game.key.clone(),
                 path: cover.clone(),
+                aspect,
             })
             .is_err()
         {
@@ -145,7 +147,7 @@ impl ThumbCache {
     }
 }
 
-fn load_thumbnail(path: &PathBuf) -> Option<egui::ColorImage> {
+fn load_thumbnail(path: &PathBuf, aspect: f32) -> Option<egui::ColorImage> {
     let file = File::open(path).ok()?;
     let mut bytes = Vec::new();
     file.take(MAX_IMAGE_BYTES + 1)
@@ -155,10 +157,11 @@ fn load_thumbnail(path: &PathBuf) -> Option<egui::ColorImage> {
         return None;
     }
     let image = images::decode(&bytes).ok()?;
+    let height = (THUMB_SIZE as f32 / aspect.clamp(0.55, 1.5)).round() as u32;
     let image = image
         .resize_to_fill(
             THUMB_SIZE,
-            THUMB_SIZE,
+            height.max(1),
             image::imageops::FilterType::Triangle,
         )
         .to_rgba8();
@@ -217,13 +220,13 @@ mod tests {
         let first = game(root, "a", cover.clone());
         let second = game(root, "b", cover);
         let mut cache = ThumbCache::new(&ctx);
-        assert!(matches!(cache.get(&first), ThumbState::Loading));
-        assert!(matches!(cache.get(&second), ThumbState::Loading));
+        assert!(matches!(cache.get(&first, 1.0), ThumbState::Loading));
+        assert!(matches!(cache.get(&second, 1.0), ThumbState::Loading));
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             cache.poll(&ctx);
-            if matches!(cache.get(&first), ThumbState::Ready(_))
-                && matches!(cache.get(&second), ThumbState::Ready(_))
+            if matches!(cache.get(&first, 1.0), ThumbState::Ready(_))
+                && matches!(cache.get(&second, 1.0), ThumbState::Ready(_))
             {
                 break;
             }
