@@ -1721,7 +1721,10 @@ impl Manager {
                         && let Some(source) = rfd::FileDialog::new()
                             .add_filter(
                                 "Audio",
-                                &["ogg", "wav", "mp3", "m4a", "aac", "flac", "aiff", "aif"],
+                                &[
+                                    "ogg", "wav", "mp3", "m4a", "aac", "flac", "aiff", "aif",
+                                    "opus",
+                                ],
                             )
                             .pick_file()
                     {

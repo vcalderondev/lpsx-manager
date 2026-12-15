@@ -56,7 +56,7 @@ Choose individual fields or **Select all** before copying them into the editor.
   Sony SEQ and Square AKAO scores found on the disc are converted to MIDI and
   rendered with LPSX's synthesizer.
   Existing `music.ogg` and `music.wav` files are never replaced by those
-  sources. **Use my file…** imports an Ogg, WAV, MP3, M4A/AAC, FLAC or AIFF of
+  sources. **Use my file…** imports an Ogg, WAV, MP3, M4A/AAC, FLAC, AIFF or Opus of
   the user's own for any game and removes the other music format.
 - **Reload** reads the selected library again. Use **Close** before removing it.
 - **Updates** looks up the latest console release and verifies its manifest when
@@ -64,8 +64,8 @@ Choose individual fields or **Select all** before copying them into the editor.
   release, verifies every file, and preserves settings, saves, games and edited
   configuration files.
 
-The Rust build is a development preview. Opus imports and the remaining
-workflows tracked by the workspace parity matrix are pending.
+The Rust build is a development preview. The workflows tracked by the workspace
+parity matrix are implemented; packaging and a public native release remain.
 
 ## Public builds
 

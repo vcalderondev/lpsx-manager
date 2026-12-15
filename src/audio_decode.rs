@@ -4,6 +4,8 @@ use crate::disc_audio::Pcm;
 use std::fs::File;
 use std::path::Path;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::registry::CodecRegistry;
+use symphonia::core::common::Tier;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
@@ -25,6 +27,9 @@ pub fn decode_file(path: &Path, max_seconds: u32) -> Result<Pcm, String> {
             MetadataOptions::default(),
         )
         .map_err(|error| error.to_string())?;
+    let mut codecs = CodecRegistry::new();
+    symphonia::default::register_enabled_codecs(&mut codecs);
+    codecs.register_audio_decoder_at_tier::<symphonia_opus::OpusDecoder>(Tier::Fallback);
     let (track_id, rate, channels, mut decoder) = {
         let track = format
             .default_track(TrackType::Audio)
@@ -43,7 +48,7 @@ pub fn decode_file(path: &Path, max_seconds: u32) -> Result<Pcm, String> {
             .as_ref()
             .map(|channels| channels.count())
             .unwrap_or(2);
-        let decoder = symphonia::default::get_codecs()
+        let decoder = codecs
             .make_audio_decoder(params, &AudioDecoderOptions::default())
             .map_err(|error| error.to_string())?;
         (track.id, rate, channels, decoder)

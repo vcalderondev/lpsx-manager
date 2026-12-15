@@ -332,7 +332,7 @@ pub fn import_own(library: &Library, game: &Game, source: &Path) -> Result<Vec<P
             library.remove(&ogg, false)?;
             Ok(vec![wav])
         }
-        "mp3" | "m4a" | "aac" | "flac" | "aiff" | "aif" => {
+        "mp3" | "m4a" | "aac" | "flac" | "aiff" | "aif" | "opus" => {
             let mut pcm = audio_decode::decode_file(source, disc_audio::WAV_MAX_SECONDS)?;
             if pcm.left.is_empty() {
                 return Err("The selected audio file has no playable samples.".into());
@@ -342,7 +342,7 @@ pub fn import_own(library: &Library, game: &Game, source: &Path) -> Result<Vec<P
             library.remove(&ogg, false)?;
             Ok(vec![wav])
         }
-        _ => Err("Choose an Ogg, WAV, MP3, M4A, AAC, FLAC or AIFF audio file.".into()),
+        _ => Err("Choose an Ogg, WAV, MP3, M4A, AAC, FLAC, AIFF or Opus audio file.".into()),
     }
 }
 
