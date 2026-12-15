@@ -283,6 +283,58 @@ pub fn default_track(tracks: &[AudioTrack]) -> Option<&AudioTrack> {
         .or_else(|| tracks.first())
 }
 
+/// The data track (track 1) of the first disc with a cue sheet, used by the XA reader.
+pub fn game_data_track(library: &Library, game: &Game) -> Option<(PathBuf, u64)> {
+    let mut cues = game
+        .content
+        .iter()
+        .filter(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let first = game
+        .discs
+        .first()
+        .cloned()
+        .unwrap_or_default()
+        .to_lowercase();
+    cues.sort_by_key(|path| {
+        let lower = path.to_string_lossy().to_lowercase();
+        !lower.ends_with(&format!("/{first}.cue"))
+    });
+    for cue in cues {
+        let Some(text) = text_of(library, &cue) else {
+            continue;
+        };
+        if let Some(track) = parse_cue(&text).into_iter().find(|track| !track.audio) {
+            let directory = cue.parent().unwrap_or(Path::new(""));
+            return Some((
+                directory.join(track.file),
+                if track.sector_size == 2048 {
+                    2048
+                } else {
+                    SECTOR
+                },
+            ));
+        }
+    }
+    game.content.iter().find_map(|path| {
+        let ext = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "iso" | "img" | "bin") {
+            Some((path.clone(), if ext == "iso" { 2048 } else { SECTOR }))
+        } else {
+            None
+        }
+    })
+}
+
 pub fn read_track(library: &Library, track: &AudioTrack, max_seconds: u32) -> Result<Pcm, String> {
     let mut file = File::open(library.root.join(&track.path)).map_err(|error| error.to_string())?;
     let length = track

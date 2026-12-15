@@ -14,6 +14,7 @@ mod ops;
 mod services;
 mod synth;
 mod update;
+mod xa_audio;
 
 fn main() -> eframe::Result {
     let mut viewport = eframe::egui::ViewportBuilder::default()

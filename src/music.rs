@@ -5,7 +5,7 @@ use crate::{
     disc_audio,
     library::{Game, Layout, Library, System},
     services::{self, Scene, SceneIndex},
-    synth,
+    synth, xa_audio,
 };
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -37,6 +37,7 @@ pub struct Row {
     pub status: Status,
     pub local: Option<PathBuf>,
     pub tracks: Vec<disc_audio::AudioTrack>,
+    pub xa: Option<(xa_audio::XaFile, xa_audio::XaStream)>,
     pub scene: Option<Scene>,
     pub matched_by: Option<&'static str>,
 }
@@ -153,10 +154,22 @@ pub fn plan(library: &Library, index: &SceneIndex) -> Vec<Row> {
             } else {
                 Vec::new()
             };
+            let xa = if local.is_none() && tracks.is_empty() {
+                xa_audio::game_xa_files(library, game)
+                    .into_iter()
+                    .find_map(|file| {
+                        let streams = xa_audio::analyze_xa(library, &file);
+                        xa_audio::default_stream(&streams)
+                            .cloned()
+                            .map(|stream| (file, stream))
+                    })
+            } else {
+                None
+            };
             let scene = match_scene(index, game);
             let status = if local.is_some() {
                 Status::OnStick
-            } else if !tracks.is_empty() || scene.is_some() {
+            } else if !tracks.is_empty() || xa.is_some() || scene.is_some() {
                 Status::Available
             } else {
                 Status::None
@@ -168,12 +181,33 @@ pub fn plan(library: &Library, index: &SceneIndex) -> Vec<Row> {
                 status,
                 local,
                 tracks,
+                xa,
                 scene: scene.map(|(scene, _)| scene.clone()),
                 matched_by: scene.map(|(_, by)| by),
             });
         }
     }
     rows
+}
+
+/// Write the default XA stream of the disc as music.wav.
+pub fn install_xa(
+    library: &Library,
+    game: &Game,
+    file: &xa_audio::XaFile,
+    stream: &xa_audio::XaStream,
+) -> Result<Vec<PathBuf>, String> {
+    let (wav, ogg, _) = music_paths(game);
+    if library.file_len(&ogg).ok().flatten().is_some()
+        || library.file_len(&wav).ok().flatten().is_some()
+    {
+        return Err("The game already has music.ogg or music.wav.".into());
+    }
+    let pcm = xa_audio::decode_xa(library, file, stream, disc_audio::WAV_MAX_SECONDS)?;
+    let mut pcm = xa_audio::resample(pcm, disc_audio::WAV_RATE);
+    disc_audio::fade_ends(&mut pcm);
+    library.write_verified(&wav, &disc_audio::stereo_wav(&pcm))?;
+    Ok(vec![wav])
 }
 
 /// Write the selected CD audio track as music.wav, the same 22.05 kHz stereo PCM the

@@ -2,7 +2,7 @@ use crate::{
     autofill, backup, disc_audio, health,
     images::ArtKind,
     library::{Game, Layout, Library, Metadata, System},
-    migrate, music, ops, services,
+    migrate, music, ops, services, xa_audio,
 };
 use eframe::egui::{self, Color32, Context, FontData, FontDefinitions, FontFamily, RichText};
 use image::{DynamicImage, ImageReader, Limits};
@@ -1304,6 +1304,27 @@ impl Manager {
         });
     }
 
+    fn install_xa_music(
+        &mut self,
+        ctx: &Context,
+        game: Game,
+        file: xa_audio::XaFile,
+        stream: xa_audio::XaStream,
+    ) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let root = library.root.clone();
+        self.start(ctx, "Decoding disc XA audio…", move || {
+            let written = music::install_xa(&library, &game, &file, &stream)?;
+            Ok(Loaded::Library {
+                library: Library::open(root)?,
+                selected: Some(game.key),
+                notice: format!("Wrote {}.", written[0].display()),
+            })
+        });
+    }
+
     fn music_view(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         ui.heading("Music");
         ui.label("Find scenes with original music for the games on the stick. Existing music.ogg or music.wav files are never replaced.");
@@ -1323,6 +1344,7 @@ impl Manager {
         ui.separator();
         let mut install_scene = None;
         let mut install_disc = None;
+        let mut install_xa = None;
         let mut import = None;
         egui::ScrollArea::vertical()
             .id_salt("music")
@@ -1344,6 +1366,17 @@ impl Manager {
                             && ui.button("Install disc track").clicked()
                         {
                             install_disc = Some((row.key.clone(), track.clone()));
+                        }
+                    }
+                    if let Some((file, stream)) = &row.xa {
+                        ui.small(format!(
+                            "From your disc (XA) · {} ({:.0} s)",
+                            file.name, stream.seconds
+                        ));
+                        if row.status == music::Status::Available
+                            && ui.button("Install XA audio").clicked()
+                        {
+                            install_xa = Some((row.key.clone(), file.clone(), stream.clone()));
                         }
                     }
                     if let Some(scene) = &row.scene {
@@ -1386,6 +1419,15 @@ impl Manager {
             for system in &library.systems {
                 if let Some(game) = system.games.iter().find(|game| game.key == key) {
                     self.install_disc_music(ctx, game.clone(), track);
+                    break;
+                }
+            }
+        } else if let Some((key, file, stream)) = install_xa
+            && let Some(library) = self.library.clone()
+        {
+            for system in &library.systems {
+                if let Some(game) = system.games.iter().find(|game| game.key == key) {
+                    self.install_xa_music(ctx, game.clone(), file, stream);
                     break;
                 }
             }

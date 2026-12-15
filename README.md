@@ -45,9 +45,11 @@ Choose individual fields or **Select all** before copying them into the editor.
 - **Music** reads the lpsx-scenes index, matches scenes by serial or title, and
   installs their files under `scene/` (or `<stem>-scene/`) with the MIDI rendered
   into `music.wav`. CD audio tracks of `.cue`/`.bin` disc images are written as
-  22.05 kHz stereo `music.wav`. Existing `music.ogg` and `music.wav` files are
-  never replaced by those sources. **Use my file…** imports an Ogg or WAV of the
-  user's own for any game and removes the other music format.
+  22.05 kHz stereo `music.wav`. CD-XA audio inside the disc's data track is found
+  through the ISO file system, demultiplexed and decoded from ADPCM to PCM.
+  Existing `music.ogg` and `music.wav` files are never replaced by those
+  sources. **Use my file…** imports an Ogg or WAV of the user's own for any game
+  and removes the other music format.
 - **Reload** reads the selected library again. Use **Close** before removing it.
 - **Updates** looks up the latest console release and verifies its manifest when
   a checksum is available. **Install or update on this USB stick** downloads the
@@ -55,8 +57,8 @@ Choose individual fields or **Select all** before copying them into the editor.
   configuration files.
 
 The Rust build is a development preview. Cores, configuration, playlists and
-apps from other frontends, XA and sequenced music, other own-audio formats,
-and the remaining workflows tracked by the workspace parity matrix are pending.
+apps from other frontends, sequenced music, other own-audio formats, and the
+remaining workflows tracked by the workspace parity matrix are pending.
 
 ## Public builds
 
@@ -75,6 +77,7 @@ There are no public native builds yet. The previous desktop manager is retired.
 - `src/migrate.rs` detects other frontends and applies a migration plan.
 - `src/music.rs` matches scenes and installs their files and music.
 - `src/disc_audio.rs` reads CD audio tracks from cue sheets and disc images.
+- `src/xa_audio.rs` finds and decodes CD-XA audio in the data track.
 - `src/synth.rs` renders scene MIDI into the WAV the dashboard plays.
 - `src/update.rs` installs and updates LPSX from published releases.
 - `src/services.rs` retrieves public metadata, covers, and release manifests.
