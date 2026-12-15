@@ -34,7 +34,8 @@ Open the root folder of an LPSX USB library. The app reads current and legacy
 system layouts, lists titles by platform, and highlights missing game files.
 Search by title, serial, or publisher. Choose a game to edit its information,
 select local cover art, or search the online catalog for metadata, covers,
-logos and backgrounds.
+logos and backgrounds. The selected game opens in **Details** and **Artwork**
+tabs; online lookup and USB files stay collapsed until needed.
 Choose individual fields or **Select all** before copying them into the editor.
 The platform tabs, toolbar and grid are virtualized: the app only paints rows
 that are on screen and loads cover thumbnails for visible cards on worker
