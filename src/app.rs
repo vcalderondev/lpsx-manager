@@ -680,10 +680,31 @@ impl Manager {
                                     .unwrap_or_else(|| library.root.to_string_lossy().into_owned());
                                 ui.horizontal(|ui| {
                                     ui::brand_icon(ui, ui::USB, 13.0, theme::ACCENT);
-                                    ui.label(
-                                        RichText::new(name)
-                                            .family(theme::medium())
-                                            .color(theme::TEXT),
+                                    ui.scope(|ui| {
+                                        ui.set_max_width((ui.available_width() - 28.0).max(40.0));
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(name)
+                                                    .family(theme::medium())
+                                                    .color(theme::TEXT),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui::icon_button(
+                                                ui,
+                                                ui::EJECT,
+                                                self.pending.is_none(),
+                                            )
+                                            .on_hover_text("Close stick")
+                                            .clicked()
+                                            {
+                                                close = true;
+                                            }
+                                        },
                                     );
                                 });
                                 let mut details = Vec::new();
@@ -701,18 +722,6 @@ impl Manager {
                                     .sum();
                                 details.push(format!("{games} games"));
                                 ui.small(details.join(" · "));
-                                ui.add_space(4.0);
-                                if ui::button(
-                                    ui,
-                                    Some(ui::EJECT),
-                                    "Close",
-                                    self.pending.is_none(),
-                                    false,
-                                )
-                                .clicked()
-                                {
-                                    close = true;
-                                }
                             } else {
                                 ui.horizontal(|ui| {
                                     ui::brand_icon(ui, ui::USB, 13.0, theme::TEXT_3);

@@ -256,6 +256,43 @@ pub fn nav_item(ui: &mut Ui, code: &str, label: &str, selected: bool) -> Respons
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+pub fn icon_button(ui: &mut Ui, code: &str, enabled: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(26.0, 26.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if ui.is_rect_visible(rect) {
+        if enabled && response.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(8), theme::SURFACE_3);
+        }
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            code,
+            FontId::new(13.0, solid()),
+            if enabled {
+                if response.hovered() {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_2
+                }
+            } else {
+                theme::TEXT_3
+            },
+        );
+    }
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
 fn pill_size(
     ui: &Ui,
     label: &str,
