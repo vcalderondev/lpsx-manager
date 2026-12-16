@@ -1307,21 +1307,41 @@ impl Manager {
                     "The manager reads and writes the folder directly, without uploading anything.",
                 ),
             ];
-            ui.horizontal_wrapped(|ui| {
-                for (code, title, text) in tips {
-                    ui::card_frame().show(ui, |ui| {
-                        ui.set_width(240.0);
-                        ui::icon(ui, code, 18.0, theme::TEXT);
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(title)
-                                .family(theme::medium())
-                                .color(theme::TEXT),
+            let gap = 16.0;
+            let card_width = ((ui.available_width() - gap * 2.0) / 3.0).clamp(230.0, 340.0);
+            let columns =
+                (((ui.available_width() + gap) / (card_width + gap)).floor() as usize).max(1);
+            for row in tips.chunks(columns) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for &(code, title, text) in row {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(card_width, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui::card_frame().show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.set_min_height(150.0);
+                                    ui.vertical(|ui| {
+                                        ui::icon(ui, code, 18.0, theme::TEXT);
+                                        ui.add_space(10.0);
+                                        ui.label(
+                                            RichText::new(title)
+                                                .family(theme::medium())
+                                                .color(theme::TEXT),
+                                        );
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new(text).size(14.0).color(theme::TEXT_2),
+                                        );
+                                    });
+                                });
+                            },
                         );
-                        ui.label(RichText::new(text).size(14.0).color(theme::TEXT_2));
-                    });
-                }
-            });
+                    }
+                });
+                ui.add_space(gap);
+            }
             if open {
                 self.open_folder(ctx);
             }
